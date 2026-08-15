@@ -1,6 +1,6 @@
 """
-ui_exp_features.py — Broadcast Backpack v6.0.0
-Experimental feature dialogs:
+ui_exp_features.py — IceCat Show Companion (Experimental)
+Experimental feature dialogs built on top of v4.1.0:
   • StreamSettingsDialog    — Icecast credentials + audio device
   • MarkerExportDialog      — Audition/Audacity marker export
   • AnalyticsDashboardDialog — Historical show stats
@@ -14,7 +14,7 @@ from datetime import datetime, timezone, timedelta
 
 from config import C, MARKERS_DIR, lighten
 
-log = logging.getLogger("broadcast.exp")
+log = logging.getLogger("icecat.exp")
 
 try:
     import pytz
@@ -65,12 +65,12 @@ class StreamSettingsDialog(ctk.CTkToplevel):
         frm.pack(fill="both", expand=True, padx=14, pady=6)
 
         fields = [
-            ("Server Host",     "stream_host",     "",      False),
-            ("Port",            "stream_port",     "80",    False),
-            ("Mount Point",     "stream_mount",    "/live", False),
-            ("Username",        "stream_user",     "source",False),
-            ("Password",        "stream_password", "",      True),
-            ("Bitrate (kbps)",  "stream_bitrate",  "128",   False),
+            ("Server Host",     "stream_host",     "broadcast.dialtribe.com", False),
+            ("Port",            "stream_port",     "80",                      False),
+            ("Mount Point",     "stream_mount",    "/live",                   False),
+            ("Username",        "stream_user",     "source",                  False),
+            ("Password",        "stream_password", "",                        True),
+            ("Bitrate (kbps)",  "stream_bitrate",  "128",                     False),
         ]
         self._vars = {}
         for label, key, default, masked in fields:
@@ -181,7 +181,7 @@ class MarkerExportDialog(ctk.CTkToplevel):
         [Mar 22 14:32:01] 🔴 WENT LIVE
 
     Wall clock time is in local timezone (America/Detroit).
-    Show start/end can be entered in UTC if needed.
+    Show start/end entered in UTC (from Prankcast dashboard).
     """
 
     LOG_WALL_FMT  = "%b %d %H:%M:%S"   # e.g. Mar 22 14:32:01
@@ -251,8 +251,8 @@ class MarkerExportDialog(ctk.CTkToplevel):
                             hours=h, minutes=m, seconds=s)
                         self._end_e.insert(0,
                             utc_end.strftime(self.INPUT_UTC_FMT))
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("ui_exp_features.py:_build: %s", e)
 
         # MicroSIP CSV
         row3 = ctk.CTkFrame(top, fg_color="transparent")
@@ -332,7 +332,8 @@ class MarkerExportDialog(ctk.CTkToplevel):
                 f"{wall_str} {year}", f"{self.LOG_WALL_FMT} %Y")
             local = tz.localize(naive)
             return local.astimezone(pytz.utc).replace(tzinfo=timezone.utc)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_exp_features.py:_parse_log_wall: %s", e)
             return None
 
     def _secs_to_hms(self, sec: float) -> str:

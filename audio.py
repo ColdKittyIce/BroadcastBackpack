@@ -1,5 +1,5 @@
 """
-audio.py — Broadcast Backpack v6.0.0
+audio.py — IceCat Show Companion v4.1.0
 AudioManager  : pygame-based playback, FX, VU metering
 RecorderManager: sounddevice loopback capture, WAV/MP3 export
 """
@@ -10,13 +10,14 @@ import pygame
 from pathlib import Path
 from datetime import datetime
 
-log = logging.getLogger("broadcast.audio")
+log = logging.getLogger("icecat.audio")
 
 # ── Optional deps ─────────────────────────────────────────────────
 try:
     from pedalboard import (Pedalboard, Reverb, Delay,
                              LowpassFilter, HighpassFilter,
-                             PitchShift, Gain)
+                             PitchShift, Gain,
+                             NoiseGate, Compressor, Limiter)
     from pedalboard.io import AudioFile
     HAS_PEDALBOARD = True
 except ImportError:
@@ -42,9 +43,27 @@ except ImportError:
     HAS_PYCAW = False
 
 # Reserved channels
-CH_QUEUE    = 510   # music queue
-CH_RECORDER = 509   # tape recorder playback
-CH_FX_PREV  = 508   # FX preview
+# NOTE: CH_DECK_B used to be 507, which sat *inside* the soundboard's own
+# 0-507 slot range (508 slots) and collided with the last soundboard slot -
+# both would have played on the same pygame channel. Reserved channels now
+# all live at/above SOUNDBOARD_MAX_SLOTS so they can never overlap a slot.
+#
+# SOUNDBOARD_MAX_SLOTS is intentionally set far higher than any realistic
+# soundboard setup needs (previously a hard 508 cap, which some users were
+# already exceeding). Reserved channel positions are fixed constants, not
+# computed from actual usage, so a currently-playing sound on Deck B /
+# Queue / Recorder / FX preview never has its channel number change under
+# it at runtime.
+SOUNDBOARD_MAX_SLOTS = 4092  # soundboard uses channels 0-4091
+CH_FX_PREV  = 4092   # FX preview
+CH_RECORDER = 4093   # tape recorder playback
+CH_QUEUE    = 4094   # music queue / Deck A
+CH_DECK_B   = 4095   # Deck B
+# Pinned buttons previously reused raw pygame channels 0-7, which are
+# also the first 8 soundboard slots' channels — a real collision (a
+# pinned sound and an ordinary soundboard sound could fight over the
+# same channel). Pinned slots now get their own dedicated range.
+PINNED_SLOT_BASE = 4096   # pinned buttons use channels 4096-4103
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -54,21 +73,28 @@ CH_FX_PREV  = 508   # FX preview
 class AudioManager:
     """
     Wraps pygame.mixer for all soundboard / queue playback.
-    Channels 0-247: soundboard slots
-    Channel 508:    FX preview
-    Channel 509:    tape recorder playback
-    Channel 510:    music queue
-    Channels 511:   spare
+    Channels 0-4091: soundboard slots
+    Channel 4092:    FX preview
+    Channel 4093:    tape recorder playback
+    Channel 4094:    music queue
+    Channel 4095:    Deck B
     """
 
     def __init__(self):
         self.initialized      = False
+        self.loudness_analyzer = None   # attached via attach_loudness() once cfg exists
         self.sounds:    dict  = {}      # idx → pygame.Sound
+        self._prefetch_cache: dict    = {}   # path -> pre-decoded Sound
+        self._prefetch_inflight: set  = set()  # paths currently decoding
+        self._prefetch_lock            = threading.Lock()
         self.raw_sounds:dict  = {}      # idx → file path
         self.master_vol       = 1.0
         self.board_vol        = 1.0     # Soundboard volume
-        self.queue_vol        = 1.0     # Queue volume
-        self.board_gain_db    = 0       # Soundboard gain boost (0-12 dB)
+        self.queue_vol        = 1.0     # Queue volume (also Deck A)
+        self.deck_b_vol       = 1.0     # Deck B volume
+        self.board_gain_db    = 0       # Soundboard gain boost/cut (-60 to +12 dB, 0=unity)
+        self._vu_deck_a       = 0.0
+        self._vu_deck_b       = 0.0
         self._fade_vol        = 1.0
         self._dur_cache:dict  = {}   # path → float seconds
         self._muted           = False
@@ -89,19 +115,63 @@ class AudioManager:
             self._last_gc = now
             log.debug("GC cycle completed")
 
+    def _resolve_sdl_output_name(self, name: str) -> str:
+        """Match `name` (saved via pycaw's naming convention) against
+        SDL's OWN playback device list, and return the exact string SDL
+        itself reports — not the pycaw-formatted name we saved. A
+        mismatch here means SDL_AUDIO_DEVICE_NAME silently fails to
+        match anything, and pygame quietly falls back to the system
+        default output with no error at all. That's indistinguishable
+        from "working" until you notice audio isn't where you expected."""
+        if not name or name == "Default (System)":
+            return ""
+        if not hasattr(pygame.mixer, "get_sdl_audio_device_names"):
+            # Not available on this pygame build — pass the name
+            # through as-is (the pre-existing behavior, confirmed
+            # working for soundboard/queue routing).
+            return name
+        try:
+            sdl_names = pygame.mixer.get_sdl_audio_device_names(False)
+        except Exception as e:
+            log.warning("audio.py:_resolve_sdl_output_name: %s", e)
+            return name  # best effort — pass through as-is
+
+        needle = name.lower()
+        # Exact match first, then substring either direction.
+        for sdl_name in sdl_names:
+            if sdl_name.lower() == needle:
+                return sdl_name
+        for sdl_name in sdl_names:
+            if needle in sdl_name.lower() or sdl_name.lower() in needle:
+                log.info(
+                    "audio.py: matched saved output device '%s' -> "
+                    "SDL device '%s'", name, sdl_name)
+                return sdl_name
+        log.warning(
+            "audio.py: saved output device '%s' did not match ANY SDL "
+            "playback device (%s) — falling back to system default. "
+            "Re-select it in Settings -> Audio.",
+            name, list(sdl_names))
+        return ""
+
     def _try_init(self, device_name: str = ""):
         try:
             pygame.mixer.quit()
-        except Exception:
-            pass
-        try:
-            if device_name and device_name != "Default (System)":
-                os.environ["SDL_AUDIO_DEVICE_NAME"] = device_name
+        except Exception as e:
+            log.warning("audio.py:_try_init: %s", e)
+
+        def _attempt(name):
+            sdl_name = self._resolve_sdl_output_name(name)
+            if sdl_name:
+                os.environ["SDL_AUDIO_DEVICE_NAME"] = sdl_name
             else:
                 os.environ.pop("SDL_AUDIO_DEVICE_NAME", None)
             pygame.mixer.pre_init(44100, -16, 2, 1024)
             pygame.mixer.init()
-            pygame.mixer.set_num_channels(512)
+            pygame.mixer.set_num_channels(4104)  # SOUNDBOARD_MAX_SLOTS (4092) + 4 reserved + 8 pinned
+
+        try:
+            _attempt(device_name)
             self.initialized = True
             self.sounds.clear()
             self.raw_sounds.clear()
@@ -109,6 +179,33 @@ class AudioManager:
         except Exception as e:
             log.error(f"Mixer init error: {e}")
             self.initialized = False
+            # A saved device name can go stale (renamed, unplugged,
+            # driver changed) — fall back to the system default rather
+            # than leaving all audio completely dead. Losing every
+            # sound mid-show is far worse than silently using the
+            # default output; re-select the right device in
+            # Settings → Audio when convenient.
+            if device_name and device_name != "Default (System)":
+                log.warning(
+                    f"audio.py:_try_init: '{device_name}' unavailable, "
+                    f"falling back to system default")
+                try:
+                    _attempt("")
+                    self.initialized = True
+                    self.sounds.clear()
+                    self.raw_sounds.clear()
+                    log.info("Mixer initialised → Default (fallback)")
+                except Exception as e2:
+                    log.error(f"Mixer init error (fallback also failed): {e2}")
+                    self.initialized = False
+
+    def _delayed_output_monitor(self):
+        """Start output VU monitor after a short delay to let mixer settle."""
+        time.sleep(1.5)
+        try:
+            self.start_output_vu_monitor()
+        except Exception as e:
+            log.warning("audio.py:_delayed_output_monitor: %s", e)
 
     def reinit(self, device_name: str = ""):
         self._try_init(device_name)
@@ -169,8 +266,8 @@ class AudioManager:
                     continue
                 seen.add(key)
                 result.append((i, base))
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("audio.py:_sd_devices: %s", e)
         return result
 
     def get_output_devices(self) -> list[tuple[int, str]]:
@@ -249,10 +346,94 @@ class AudioManager:
             log.warning(f"FX error: {e}")
             try:
                 return pygame.mixer.Sound(path)
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:_apply_fx: %s", e)
                 return None
 
     # ── Playback ──────────────────────────────────────────────────
+
+    def attach_loudness(self, cfg):
+        """Attach the loudness analyzer once cfg is available (cfg is
+        constructed before AudioManager elsewhere, so this is a
+        separate step rather than a constructor argument)."""
+        try:
+            from loudness import LoudnessAnalyzer
+            self.loudness_analyzer = LoudnessAnalyzer(cfg)
+        except Exception as e:
+            log.warning("audio.py:attach_loudness: %s", e)
+
+    def _loudness_gain(self, path: str) -> float:
+        if self.loudness_analyzer is None or not path:
+            return 1.0
+        try:
+            self.loudness_analyzer.enqueue(path)
+            return self.loudness_analyzer.gain_for(path)
+        except Exception as e:
+            log.warning("audio.py:_loudness_gain: %s", e)
+            return 1.0
+
+    def _decode_sound_direct(self, path: str):
+        """Decode an audio file WITHOUT going through SDL_mixer's own
+        file loader (pygame.mixer.Sound(path)) — that internal decoder
+        appears to briefly contend with whatever's already playing on
+        another channel, causing an audible glitch, regardless of which
+        Python thread calls it. Reading the file ourselves via
+        pedalboard/numpy and handing pygame a raw sample buffer instead
+        (pygame.sndarray.make_sound) skips that internal decoder
+        entirely — this is the same technique already used for FX
+        processing elsewhere in this file, just applied to the plain
+        (no-FX) case too now."""
+        if not HAS_PEDALBOARD:
+            return pygame.mixer.Sound(path)
+        try:
+            with AudioFile(path) as f:
+                audio = f.read(f.frames)
+                sr = f.samplerate
+            if audio.ndim == 1:
+                audio = np.stack([audio, audio])
+            elif audio.shape[0] == 1:
+                audio = np.vstack([audio, audio])
+            arr = (np.clip(audio, -1.0, 1.0).T * 32767).astype(np.int16)
+            if arr.ndim == 1:
+                arr = np.column_stack([arr, arr])
+            return pygame.sndarray.make_sound(np.ascontiguousarray(arr))
+        except Exception as e:
+            log.warning("audio.py:_decode_sound_direct(%s): %s", path, e)
+            return pygame.mixer.Sound(path)
+
+    def prefetch(self, path: str):
+        """Decode `path` ahead of time on a background thread and cache
+        the resulting Sound object, keyed by path. If prepare() is
+        later called for this same path (no FX), it reuses this
+        already-decoded Sound instead of decoding fresh — the decode
+        step is the part that can cause a brief audible glitch on
+        whatever else is already playing, so doing it ahead of time,
+        off the critical path, is what actually fixes that.
+        Safe/cheap to call speculatively (e.g. on mouse-down before a
+        user has committed to loading a track) — a wasted prefetch
+        just gets evicted later, no correctness cost."""
+        if not self.initialized or not path or not os.path.exists(path):
+            return
+        if path in self._prefetch_cache or path in self._prefetch_inflight:
+            return
+        self._prefetch_inflight.add(path)
+
+        def _worker(p=path):
+            try:
+                snd = self._decode_sound_direct(p)
+                with self._prefetch_lock:
+                    self._prefetch_cache[p] = snd
+                    # Cap cache size — evict oldest if over budget.
+                    if len(self._prefetch_cache) > 6:
+                        oldest = next(iter(self._prefetch_cache))
+                        if oldest != p:
+                            del self._prefetch_cache[oldest]
+            except Exception as e:
+                log.warning("audio.py:prefetch(%s): %s", p, e)
+            finally:
+                self._prefetch_inflight.discard(p)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def prepare(self, idx: int, path: str, fx: dict) -> bool:
         """Prepare a sound — FX processing done on a bg thread if needed."""
@@ -264,19 +445,37 @@ class AudioManager:
             if idx >= nc:
                 log.warning(f"Prepare: idx {idx} >= {nc} channels")
                 return False
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("audio.py:prepare: %s", e)
         
         # Free old sound object to prevent memory buildup
         if idx in self.sounds:
             try:
                 pygame.mixer.Channel(idx).stop()
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("audio.py:prepare: %s", e)
             try:
                 del self.sounds[idx]
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("audio.py:prepare: %s", e)
+
+        # Reuse a prefetched (already-decoded) Sound if one's ready and
+        # no FX are needed — skips the expensive decode step entirely.
+        has_fx_requested = fx and any(
+            v.get("enabled") for v in fx.values() if isinstance(v, dict))
+        if not has_fx_requested:
+            with self._prefetch_lock:
+                cached = self._prefetch_cache.pop(path, None)
+            if cached is not None:
+                try:
+                    cached.set_volume(self._effective_vol() * self._loudness_gain(path))
+                    self.sounds[idx]     = cached
+                    self.raw_sounds[idx] = path
+                    self._maybe_gc()
+                    return True
+                except Exception as e:
+                    log.warning("audio.py:prepare (prefetched): %s", e)
+                    # Fall through to normal decode below.
         
         # Check if any FX are actually enabled
         has_fx = (
@@ -288,8 +487,8 @@ class AudioManager:
         if not has_fx:
             # No FX — fast path, safe on main thread
             try:
-                snd = pygame.mixer.Sound(path)
-                snd.set_volume(self._effective_vol())
+                snd = self._decode_sound_direct(path)
+                snd.set_volume(self._effective_vol() * self._loudness_gain(path))
                 self.sounds[idx]     = snd
                 self.raw_sounds[idx] = path
                 self._maybe_gc()
@@ -302,7 +501,7 @@ class AudioManager:
             try:
                 snd = self._apply_fx(path, fx)
                 if snd:
-                    snd.set_volume(self._effective_vol())
+                    snd.set_volume(self._effective_vol() * self._loudness_gain(path))
                     self.sounds[idx]     = snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -310,7 +509,7 @@ class AudioManager:
                 else:
                     # FX failed — fall back to raw
                     raw_snd = pygame.mixer.Sound(path)
-                    raw_snd.set_volume(self._effective_vol())
+                    raw_snd.set_volume(self._effective_vol() * self._loudness_gain(path))
                     self.sounds[idx]     = raw_snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -319,12 +518,13 @@ class AudioManager:
                 log.warning(f"FX prepare [{idx}]: {e}")
                 try:
                     raw_snd = pygame.mixer.Sound(path)
-                    raw_snd.set_volume(self._effective_vol())
+                    raw_snd.set_volume(self._effective_vol() * self._loudness_gain(path))
                     self.sounds[idx]     = raw_snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
                     return True
-                except Exception:
+                except Exception as e:
+                    log.warning("audio.py:prepare: %s", e)
                     return False
 
     def play(self, idx: int, loop=False, overlap=False, volume=1.0):
@@ -341,6 +541,8 @@ class AudioManager:
             # Apply per-button volume combined with appropriate channel volume
             if idx == CH_QUEUE:
                 effective_vol = min(1.0, max(0.0, volume)) * self._effective_queue_vol()
+            elif idx == CH_DECK_B:
+                effective_vol = min(1.0, max(0.0, volume)) * self._effective_deck_b_vol()
             else:
                 effective_vol = min(1.0, max(0.0, volume)) * self._effective_board_vol()
             ch.set_volume(effective_vol)
@@ -364,6 +566,17 @@ class AudioManager:
         if self.initialized:
             pygame.mixer.stop()
 
+    def pause_all(self):
+        """Freeze every currently-playing channel in place (resumable),
+        as opposed to stop_all() which ends playback entirely."""
+        if self.initialized:
+            pygame.mixer.pause()
+
+    def unpause_all(self):
+        """Resume everything frozen by pause_all()."""
+        if self.initialized:
+            pygame.mixer.unpause()
+
     def cleanup(self):
         """Free all resources — call on app close."""
         self.stop_all()
@@ -371,8 +584,8 @@ class AudioManager:
         for idx in list(self.sounds.keys()):
             try:
                 del self.sounds[idx]
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("audio.py:cleanup: %s", e)
         self.sounds.clear()
         self.raw_sounds.clear()
         self._dur_cache.clear()
@@ -389,7 +602,8 @@ class AudioManager:
             if idx >= nc:
                 return False
             return bool(pygame.mixer.Channel(idx).get_busy())
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:is_playing: %s", e)
             return False
 
     def any_playing_in_range(self, start: int, count: int) -> bool:
@@ -406,12 +620,48 @@ class AudioManager:
         self._now_playing[ch] = {
             "label":    label, "bank": bank, "path": path,
             "start":    time.monotonic(), "duration": duration,
+            "paused":   False, "paused_elapsed": 0.0,
         }
         if ch in self._play_order:
             self._play_order.remove(ch)
         self._play_order.append(ch)
         if len(self._play_order) > 64:
             self._play_order = self._play_order[-32:]
+
+    def notify_pause(self, ch: int):
+        """Freeze elapsed-time tracking for one now-playing channel —
+        without this, the displayed elapsed time keeps counting up
+        from wall-clock time even while actually paused."""
+        info = self._now_playing.get(ch)
+        if info and not info.get("paused", False):
+            info["paused"] = True
+            info["paused_elapsed"] = (time.monotonic()
+                                       - info.get("start", time.monotonic()))
+
+    def notify_resume(self, ch: int):
+        """Resume elapsed-time tracking for one now-playing channel."""
+        info = self._now_playing.get(ch)
+        if info and info.get("paused", False):
+            info["paused"] = False
+            info["start"] = time.monotonic() - info.get("paused_elapsed", 0.0)
+
+    def notify_pause_all(self):
+        """Freeze elapsed-time tracking for every now-playing channel —
+        used alongside pause_all() to catch soundboard channels, which
+        have no individual pause/resume widget to hook into."""
+        now = time.monotonic()
+        for info in self._now_playing.values():
+            if not info.get("paused", False):
+                info["paused"] = True
+                info["paused_elapsed"] = now - info.get("start", now)
+
+    def notify_resume_all(self):
+        """Resume elapsed-time tracking for every now-playing channel."""
+        now = time.monotonic()
+        for info in self._now_playing.values():
+            if info.get("paused", False):
+                info["paused"] = False
+                info["start"] = now - info.get("paused_elapsed", 0.0)
 
     def get_now_playing(self):
         for ch in reversed(self._play_order):
@@ -422,10 +672,28 @@ class AudioManager:
     def get_sound_duration(self, path: str) -> float:
         if path in self._dur_cache:
             return self._dur_cache[path]
-        try:
-            dur = pygame.mixer.Sound(path).get_length()
-        except Exception:
-            dur = 0.0
+        dur = 0.0
+        # Read duration from file metadata (frames / samplerate) rather
+        # than fully decoding via pygame.mixer.Sound(...).get_length() —
+        # that call touches the same SDL mixer subsystem actual playback
+        # uses, and doing it on the main thread (as the async load path
+        # does, to know the duration before the real decode even starts)
+        # was causing a brief audible glitch on whatever else was
+        # already playing. Reading metadata doesn't touch the mixer at
+        # all, so it can't interfere with anything currently playing.
+        if HAS_PEDALBOARD:
+            try:
+                with AudioFile(path) as f:
+                    dur = f.frames / f.samplerate if f.samplerate else 0.0
+            except Exception as e:
+                log.warning("audio.py:get_sound_duration (metadata): %s", e)
+                dur = 0.0
+        if not dur:
+            try:
+                dur = pygame.mixer.Sound(path).get_length()
+            except Exception as e:
+                log.warning("audio.py:get_sound_duration: %s", e)
+                dur = 0.0
         self._dur_cache[path] = dur
         return dur
 
@@ -441,11 +709,13 @@ class AudioManager:
         return max(0.0, min(1.0, self.master_vol * self._fade_vol))
 
     def _effective_board_vol(self) -> float:
-        """Effective volume for soundboard sounds, including gain boost."""
+        """Effective volume for soundboard sounds, including gain boost/cut."""
         if self._muted:
             return 0.0
-        # Convert dB gain to linear multiplier: 10^(dB/20)
-        gain_mult = 10 ** (self.board_gain_db / 20.0) if self.board_gain_db > 0 else 1.0
+        # Convert dB gain to linear multiplier: 10^(dB/20).
+        # Works for boost (+dB) and cut (-dB) alike — no special-casing
+        # needed, unity (1.0x) falls out naturally at 0dB.
+        gain_mult = 10 ** (self.board_gain_db / 20.0)
         raw_vol = self.master_vol * self._fade_vol * self.board_vol * gain_mult
         return max(0.0, min(1.0, raw_vol))
 
@@ -464,9 +734,9 @@ class AudioManager:
         self.board_vol = max(0.0, min(1.0, float(v)))
         self._update_all_volumes()
 
-    def set_board_gain_db(self, db: int):
-        """Set soundboard gain boost (0-12 dB)."""
-        self.board_gain_db = max(0, min(12, int(db)))
+    def set_board_gain_db(self, db: float):
+        """Set soundboard gain boost/cut (-60 to +12 dB; 0 = unity)."""
+        self.board_gain_db = max(-60.0, min(12.0, float(db)))
         self._update_all_volumes()
 
     def set_queue_volume(self, v: float):
@@ -476,24 +746,64 @@ class AudioManager:
         try:
             if self.initialized:
                 pygame.mixer.Channel(CH_QUEUE).set_volume(self._effective_queue_vol())
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:set_queue_volume: %s", e)
             pass
+
+    def set_deck_b_volume(self, v: float):
+        """Set Deck B volume (0.0 - 1.0)."""
+        self.deck_b_vol = max(0.0, min(1.0, float(v)))
+        try:
+            if self.initialized:
+                eff = max(0.0, min(1.0, self.master_vol * self._fade_vol * self.deck_b_vol))
+                pygame.mixer.Channel(CH_DECK_B).set_volume(eff)
+        except Exception as e:
+            log.warning("audio.py:set_deck_b_volume: %s", e)
+
+    def _effective_deck_b_vol(self) -> float:
+        if self._muted:
+            return 0.0
+        return max(0.0, min(1.0, self.master_vol * self._fade_vol * self.deck_b_vol))
+
+    def get_deck_vu(self, deck: str) -> float:
+        """Return a simple VU value for 'A' or 'B' deck."""
+        ch_idx = CH_QUEUE if deck == "A" else CH_DECK_B
+        attr   = "_vu_deck_a" if deck == "A" else "_vu_deck_b"
+        try:
+            busy = self.initialized and pygame.mixer.Channel(ch_idx).get_busy()
+        except Exception:
+            busy = False
+        cur = getattr(self, attr, 0.0)
+        if busy:
+            vol = self._effective_queue_vol() if deck == "A" else self._effective_deck_b_vol()
+            cur = min(0.85, cur * 0.10 + 0.85 * 0.90 * vol)
+        else:
+            cur = max(0.0, cur - 0.18)
+        setattr(self, attr, cur)
+        return cur
 
     def _update_all_volumes(self):
         """Update volumes on all channels."""
-        board_ev = self._effective_board_vol()
-        queue_ev = self._effective_queue_vol()
-        # Soundboard channels (0-507)
+        board_ev  = self._effective_board_vol()
+        queue_ev  = self._effective_queue_vol()
+        deck_b_ev = self._effective_deck_b_vol()
+        # Soundboard channels (0-507, below the reserved range)
         for idx, s in self.sounds.items():
-            if idx < CH_FX_PREV:  # Not queue/recorder/fx channels
+            if idx < SOUNDBOARD_MAX_SLOTS:
                 try: s.set_volume(board_ev)
                 except Exception: pass
-        # Queue channel
+        # Queue / Deck A channel
         try:
             if self.initialized:
                 pygame.mixer.Channel(CH_QUEUE).set_volume(queue_ev)
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("audio.py:_update_all_volumes: %s", e)
+        # Deck B channel
+        try:
+            if self.initialized:
+                pygame.mixer.Channel(CH_DECK_B).set_volume(deck_b_ev)
+        except Exception as e:
+            log.warning("audio.py:_update_all_volumes deck_b: %s", e)
 
     def set_performance_fade(self, v: float):
         self._fade_vol = max(0.0, min(1.0, float(v)))
@@ -525,7 +835,8 @@ class AudioManager:
         try:
             if self.initialized and pygame.mixer.Channel(CH_QUEUE).get_busy():
                 active += 1
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:get_vu_level: %s", e)
             pass
         with self._vu_lock:
             if active == 0 or ev < 0.01:
@@ -542,13 +853,126 @@ class AudioManager:
             self._vu_rec = 0.0
         try:
             busy = self.initialized and pygame.mixer.Channel(CH_RECORDER).get_busy()
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:get_recorder_vu_level: %s", e)
             busy = False
         if busy:
             self._vu_rec = min(0.72, self._vu_rec * 0.12 + 0.72 * 0.88)
         else:
             self._vu_rec = max(0.0, self._vu_rec - 0.20)
         return self._vu_rec
+
+    def get_soundboard_vu_level(self) -> float:
+        """VU for soundboard channels (0–247) based on active channel count."""
+        if not hasattr(self, "_vu_board"):
+            self._vu_board = 0.0
+        active = 0
+        if self.initialized:
+            try:
+                active = sum(1 for i in range(248)
+                             if pygame.mixer.Channel(i).get_busy())
+            except Exception as e:
+                log.warning("audio.py:get_soundboard_vu_level: %s", e)
+        ev = self._effective_board_vol()
+        if active == 0 or ev < 0.01:
+            self._vu_board = max(0.0, self._vu_board - 0.30)
+        else:
+            raw    = min(1.0, 0.25 + active * 0.18)
+            target = raw * ev
+            self._vu_board = self._vu_board * 0.05 + target * 0.95
+        return self._vu_board
+
+    def get_queue_vu_level(self) -> float:
+        """VU for queue/Deck A based on channel busy state."""
+        if not hasattr(self, "_vu_queue"):
+            self._vu_queue = 0.0
+        ev = self._effective_queue_vol()
+        try:
+            busy = self.initialized and pygame.mixer.Channel(CH_QUEUE).get_busy()
+        except Exception as e:
+            log.warning("audio.py:get_queue_vu_level: %s", e)
+            busy = False
+        if busy and ev > 0.01:
+            self._vu_queue = min(0.85, self._vu_queue * 0.08 + 0.85 * 0.92 * ev)
+        else:
+            self._vu_queue = max(0.0, self._vu_queue - 0.18)
+        return self._vu_queue
+
+    def start_broadcast_vu_monitor(self, device_name: str = ""):
+        """
+        Start a background sounddevice stream to read levels from a
+        specific Windows audio device (e.g. a Voicemeeter output).
+        Does NOT start if no device is selected — avoids reading the
+        wrong device and showing erratic levels on silence.
+        """
+        if not HAS_SOUNDDEVICE:
+            return
+
+        # Don't auto-open on Default — user must pick an explicit device
+        if not device_name or device_name in ("Default (System)", ""):
+            self._stop_broadcast_vu_monitor()
+            if not hasattr(self, "_vu_broadcast"):
+                self._vu_broadcast = 0.0
+            if not hasattr(self, "_vu_broadcast_lock"):
+                self._vu_broadcast_lock = threading.Lock()
+            return
+
+        self._stop_broadcast_vu_monitor()
+        if not hasattr(self, "_vu_broadcast"):
+            self._vu_broadcast = 0.0
+        if not hasattr(self, "_vu_broadcast_lock"):
+            self._vu_broadcast_lock = threading.Lock()
+
+        NOISE_FLOOR = 0.004   # below this RMS → treat as silence
+
+        def _callback(indata, frames, time_info, status):
+            rms = float(np.sqrt(np.mean(indata ** 2)))
+            if rms < NOISE_FLOOR:
+                rms = 0.0
+            with self._vu_broadcast_lock:
+                cur = self._vu_broadcast
+                if rms > cur:
+                    self._vu_broadcast = cur * 0.1 + rms * 0.9  # fast attack
+                else:
+                    self._vu_broadcast = max(0.0, cur - 0.15)   # fast decay
+
+        try:
+            dev = None
+            devs = sd.query_devices()
+            for i, d in enumerate(devs):
+                if d["name"] == device_name and d["max_input_channels"] > 0:
+                    dev = i
+                    break
+            if dev is None:
+                log.warning(f"audio.py:start_broadcast_vu_monitor: device {device_name!r} not found")
+                return
+            self._broadcast_stream = sd.InputStream(
+                samplerate=44100, channels=1,
+                dtype="float32", device=dev,
+                blocksize=2048,
+                callback=_callback)
+            self._broadcast_stream.start()
+            log.info(f"Broadcast VU monitor started (device={device_name!r})")
+        except Exception as e:
+            log.warning(f"audio.py:start_broadcast_vu_monitor: {e}")
+            self._broadcast_stream = None
+
+    def _stop_broadcast_vu_monitor(self):
+        stream = getattr(self, "_broadcast_stream", None)
+        if stream:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception as e:
+                log.warning("audio.py:_stop_broadcast_vu_monitor: %s", e)
+            self._broadcast_stream = None
+
+    def get_broadcast_vu_level(self) -> float:
+        """Return the current broadcast device VU level (0.0–1.0)."""
+        if not hasattr(self, "_vu_broadcast"):
+            return 0.0
+        with getattr(self, "_vu_broadcast_lock", threading.Lock()):
+            return min(1.0, self._vu_broadcast * 6.0)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -573,6 +997,7 @@ class RecorderManager:
         self._state          = "idle"
         self._chunks: list   = []
         self._stream         = None
+        self._active_samplerate = self.SAMPLERATE  # set per-session in start_recording()
         self._lock           = threading.Lock()
         self._rec_start      = None
         self._current_file   = None
@@ -591,7 +1016,7 @@ class RecorderManager:
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(44100, -16, 2, 1024)
-                pygame.mixer.set_num_channels(512)
+                pygame.mixer.set_num_channels(4104)  # SOUNDBOARD_MAX_SLOTS (4092) + 4 reserved + 8 pinned
         except Exception as e:
             log.warning(f"Recorder mixer: {e}")
 
@@ -606,8 +1031,17 @@ class RecorderManager:
 
     def is_playing(self) -> bool:
         try:
+            nc = pygame.mixer.get_num_channels()
+            if CH_RECORDER >= nc:
+                log.warning(
+                    "RecorderManager.is_playing: CH_RECORDER=%d but "
+                    "pygame only has %d channels — recorder channel is "
+                    "out of range, playback would be silent.",
+                    CH_RECORDER, nc)
+                return False
             return bool(pygame.mixer.Channel(CH_RECORDER).get_busy())
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:is_playing: %s", e)
             return False
 
     # ── Recording ─────────────────────────────────────────────────
@@ -619,14 +1053,34 @@ class RecorderManager:
         self._rec_start = time.monotonic()
         try:
             dev = self._find_input_device(input_device)
+            # Use the SELECTED device's own sample rate rather than
+            # assuming 44100 — Voicemeeter's virtual devices (and many
+            # others) commonly only accept their own configured rate
+            # (e.g. 48000, matching Voicemeeter's own Hardware Out
+            # setting) over MME, and opening a stream at a rate the
+            # device doesn't support fails outright with PortAudio
+            # error -9997 "Invalid sample rate".
+            sr = self.SAMPLERATE
+            if dev is not None:
+                try:
+                    dev_info = sd.query_devices(dev, kind="input")
+                    dev_sr = int(dev_info.get("default_samplerate") or 0)
+                    if dev_sr:
+                        sr = dev_sr
+                except Exception as e:
+                    log.warning(
+                        "RecorderManager.start_recording: couldn't read "
+                        "device sample rate, using default %dHz: %s",
+                        self.SAMPLERATE, e)
+            self._active_samplerate = sr
             self._stream = sd.InputStream(
-                samplerate=self.SAMPLERATE, channels=self.CHANNELS,
+                samplerate=sr, channels=self.CHANNELS,
                 dtype="float32", device=dev,
-                blocksize=int(self.SAMPLERATE * self.CHUNK_SECS),
+                blocksize=int(sr * self.CHUNK_SECS),
                 callback=self._callback)
             self._stream.start()
             self._state = "recording"
-            log.info(f"Recording started (device={dev!r})")
+            log.info(f"Recording started (device={dev!r}, samplerate={sr})")
             return True
         except Exception as e:
             log.error(f"Record start error: {e}")
@@ -640,19 +1094,68 @@ class RecorderManager:
         try:
             devs = sd.query_devices()
             if preferred and preferred != "Default (System)":
+                candidates = []
                 for i, d in enumerate(devs):
-                    if d["name"] == preferred and d["max_input_channels"] > 0:
-                        return i
+                    if (preferred.lower() in d["name"].lower()
+                            and d["max_input_channels"] > 0):
+                        try:
+                            api_name = sd.query_hostapis(
+                                d["hostapi"])["name"]
+                        except Exception:
+                            api_name = ""
+                        candidates.append((i, d["name"], api_name))
+                if candidates:
+                    # Windows commonly lists the SAME device once per
+                    # host API (MME, WASAPI, WDM-KS, DirectSound).
+                    # Voicemeeter typically only listens on the MME or
+                    # WASAPI variant — writing to a DirectSound/WDM-KS
+                    # variant with the identical name produces no error
+                    # at all, just silence on Voicemeeter's end.
+                    if len(candidates) > 1:
+                        log.info(
+                            "RecorderManager._find_input_device: %d "
+                            "devices matched '%s' across host APIs: %s",
+                            len(candidates), preferred,
+                            [(n, a) for _, n, a in candidates])
+                    for want_api in ("MME", "Windows DirectSound",
+                                    "Windows WASAPI"):
+                        for i, n, a in candidates:
+                            if a == want_api:
+                                log.info(
+                                    "RecorderManager._find_input_device: "
+                                    "preferring %s variant -> '%s' (idx %d)",
+                                    want_api, n, i)
+                                return i
+                    i, n, a = candidates[0]
+                    log.info(
+                        "RecorderManager._find_input_device: no MME/WASAPI "
+                        "variant found, using '%s' (idx %d, %s)", n, i, a)
+                    return i
+                log.warning(
+                    "RecorderManager._find_input_device: configured "
+                    "device '%s' did NOT match any input device by exact "
+                    "name — falling back to a Voicemeeter/Stereo Mix "
+                    "guess instead. This can silently record the wrong "
+                    "(possibly silent) source.", preferred)
             for i, d in enumerate(devs):
                 nl = d["name"].lower()
                 if d["max_input_channels"] > 0 and "voicemeeter" in nl:
+                    log.info(
+                        "RecorderManager._find_input_device: falling "
+                        "back to Voicemeeter match -> '%s' (idx %d)",
+                        d["name"], i)
                     return i
             for i, d in enumerate(devs):
                 nl = d["name"].lower()
                 if d["max_input_channels"] > 0 and any(
                         k in nl for k in ("stereo mix","loopback","wave out")):
+                    log.info(
+                        "RecorderManager._find_input_device: falling "
+                        "back to Stereo Mix/loopback match -> '%s' (idx %d)",
+                        d["name"], i)
                     return i
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:_find_input_device: %s", e)
             pass
         return None
 
@@ -684,6 +1187,15 @@ class RecorderManager:
             self._chunks = []
         path = self._save_chunks(chunks_snapshot, fmt=fmt)
         if path:
+            try:
+                peak = float(np.max(np.abs(np.concatenate(chunks_snapshot))))
+                log.info(
+                    "RecorderManager.stop_and_save: peak level of "
+                    "recorded audio = %.4f (near 0 means the recording "
+                    "device likely captured silence, not your voice)",
+                    peak)
+            except Exception as e:
+                log.warning("RecorderManager.stop_and_save peak check: %s", e)
             try:
                 snd = pygame.mixer.Sound(str(path))
                 self._pb_snd = snd
@@ -720,7 +1232,7 @@ class RecorderManager:
             with wave.open(str(wav_path), "w") as wf:
                 wf.setnchannels(self.CHANNELS)
                 wf.setsampwidth(2)
-                wf.setframerate(self.SAMPLERATE)
+                wf.setframerate(getattr(self, "_active_samplerate", self.SAMPLERATE))
                 wf.writeframes(i16.tobytes())
             if fmt == "mp3" and HAS_PYDUB:
                 mp3 = wav_path.with_suffix(".mp3")
@@ -766,6 +1278,18 @@ class RecorderManager:
     def load_and_play(self, path: str, loop: bool = False) -> bool:
         self.stop_playback()
         try:
+            nc = pygame.mixer.get_num_channels()
+            log.info("RecorderManager.load_and_play: CH_RECORDER=%d, "
+                     "pygame channels=%d", CH_RECORDER, nc)
+            if CH_RECORDER >= nc:
+                log.warning(
+                    "RecorderManager.load_and_play: CH_RECORDER=%d is "
+                    "out of range for pygame's current %d channels — "
+                    "playback would be silent even though pygame may "
+                    "not raise an error for it. Something reset the "
+                    "channel count after AudioManager set it up.",
+                    CH_RECORDER, nc)
+                return False
             snd = pygame.mixer.Sound(str(path))
             self._pb_snd   = snd
             self._pb_len   = snd.get_length()
@@ -783,13 +1307,15 @@ class RecorderManager:
     def stop_playback(self):
         try:
             pygame.mixer.Channel(CH_RECORDER).stop()
-        except Exception:
+        except Exception as e:
+            log.warning("audio.py:stop_playback: %s", e)
             pass
         # Free old sound object
         if self._pb_snd is not None:
             try:
                 del self._pb_snd
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:stop_playback: %s", e)
                 pass
             self._pb_snd = None
         if self._state == "playing":
@@ -850,7 +1376,8 @@ class RecorderManager:
             if on_done:
                 try:
                     on_done(ok)
-                except Exception:
+                except Exception as e:
+                    log.warning("audio.py:_worker: %s", e)
                     pass  # widget may have been destroyed
         
         self._fx_thread = threading.Thread(target=_worker, daemon=True)
@@ -869,7 +1396,8 @@ class RecorderManager:
                 with AudioFile(src) as f:
                     audio, sr = f.read(f.frames), f.samplerate
                 HAS_PB = True
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:_process_effects: %s", e)
                 HAS_PB = False
                 with wave.open(src, "rb") as wf:
                     sr    = wf.getframerate()
@@ -1101,7 +1629,8 @@ class MicManager:
                 rms = float(np.sqrt(np.mean(data ** 2)))
                 with self._level_lock:
                     self._level = min(1.0, rms * 8.0)
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:_poll_level: %s", e)
                 with self._level_lock:
                     self._level = 0.0
                 cached_dev_name = None   # force re-scan next tick
@@ -1148,7 +1677,8 @@ class MicManager:
         if self._vol_intf:
             try:
                 return self._vol_intf.GetMasterVolumeLevelScalar()
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:get_gain: %s", e)
                 pass
         return 1.0
 
@@ -1187,7 +1717,8 @@ class MicManager:
             val = start + (end - start) * (i / steps)
             try:
                 fade_setter(val)
-            except Exception:
+            except Exception as e:
+                log.warning("audio.py:_step: %s", e)
                 pass
             if i < steps:
                 after_fn(step_ms, lambda ii=i+1: _step(ii))
@@ -1195,3 +1726,520 @@ class MicManager:
                 try: on_done()
                 except Exception: pass
         _step(0)
+
+
+# ═══════════════════════════════════════════════════════════════
+# MIC PROCESSOR — real-time compressor chain
+# ═══════════════════════════════════════════════════════════════
+
+class MicProcessor:
+    """
+    Real-time mic processing: captures raw mic audio via sounddevice,
+    runs it through a NoiseGate -> Compressor -> Limiter chain (via
+    pedalboard) with a preset-specific makeup gain, and streams the
+    processed result out to a separate output device — typically a
+    VB-Cable input — so Voicemeeter can pick it up on its own strip.
+
+    This mirrors the same external-processing pattern already used by
+    VoiceMod in this rig: raw mic in, processed audio out to a virtual
+    cable, Voicemeeter treats it as just another strip.
+
+    Disabled/stopped by default. The mic's raw signal is completely
+    untouched unless this is explicitly started — Voicemeeter routing
+    changes (removing the raw mic from output buses) are a separate,
+    manual step the user does once the processed strip is confirmed
+    working.
+    """
+
+    PRESETS = {
+        "gentle": {
+            "label":               "Gentle",
+            "gate_threshold_db":   -55.0,
+            "gate_ratio":          1.5,
+            "gate_attack_ms":      2.0,
+            "gate_release_ms":     150.0,
+            "comp_threshold_db":   -20.0,
+            "comp_ratio":          2.5,
+            "comp_attack_ms":      10.0,
+            "comp_release_ms":     200.0,
+            "limiter_threshold_db": -3.0,
+            "limiter_release_ms":  100.0,
+            "makeup_gain_db":      3.0,
+        },
+        "broadcast": {
+            "label":               "Broadcast",
+            "gate_threshold_db":   -50.0,
+            "gate_ratio":          2.0,
+            "gate_attack_ms":      2.0,
+            "gate_release_ms":     120.0,
+            "comp_threshold_db":   -24.0,
+            "comp_ratio":          4.0,
+            "comp_attack_ms":      5.0,
+            "comp_release_ms":     150.0,
+            "limiter_threshold_db": -2.0,
+            "limiter_release_ms":  80.0,
+            "makeup_gain_db":      6.0,
+        },
+        "aggressive": {
+            "label":               "Aggressive",
+            "gate_threshold_db":   -45.0,
+            "gate_ratio":          3.0,
+            "gate_attack_ms":      1.0,
+            "gate_release_ms":     80.0,
+            "comp_threshold_db":   -28.0,
+            "comp_ratio":          8.0,
+            "comp_attack_ms":      2.0,
+            "comp_release_ms":     100.0,
+            "limiter_threshold_db": -1.0,
+            "limiter_release_ms":  50.0,
+            "makeup_gain_db":      9.0,
+        },
+        "custom": {
+            # Starting point when someone first tweaks a parameter —
+            # a copy of Broadcast's values, then mutated in place by
+            # set_param(). Overwritten at __init__ time from saved
+            # config if the person already has custom values.
+            "label":               "Custom",
+            "gate_threshold_db":   -50.0,
+            "gate_ratio":          2.0,
+            "gate_attack_ms":      2.0,
+            "gate_release_ms":     120.0,
+            "comp_threshold_db":   -24.0,
+            "comp_ratio":          4.0,
+            "comp_attack_ms":      5.0,
+            "comp_release_ms":     150.0,
+            "limiter_threshold_db": -2.0,
+            "limiter_release_ms":  80.0,
+            "makeup_gain_db":      6.0,
+        },
+    }
+    PRESET_ORDER = ["gentle", "broadcast", "aggressive", "custom"]
+
+    # (config key, display label, min, max, unit, section) — drives the
+    # Advanced Mic Processing dialog's sliders generically.
+    PARAM_SPECS = [
+        ("gate_threshold_db",    "Threshold",   -60.0, 0.0,   "dB", "GATE"),
+        ("gate_ratio",           "Ratio",         1.0, 10.0,  "x",  "GATE"),
+        ("gate_attack_ms",       "Attack",        0.1, 50.0,  "ms", "GATE"),
+        ("gate_release_ms",      "Release",      10.0, 500.0, "ms", "GATE"),
+        ("comp_threshold_db",    "Threshold",   -60.0, 0.0,   "dB", "COMPRESSOR"),
+        ("comp_ratio",           "Ratio",         1.0, 20.0,  "x",  "COMPRESSOR"),
+        ("comp_attack_ms",       "Attack",        0.1, 50.0,  "ms", "COMPRESSOR"),
+        ("comp_release_ms",      "Release",      10.0, 500.0, "ms", "COMPRESSOR"),
+        ("limiter_threshold_db", "Threshold",   -20.0, 0.0,   "dB", "LIMITER"),
+        ("limiter_release_ms",   "Release",      10.0, 500.0, "ms", "LIMITER"),
+        ("makeup_gain_db",       "Makeup Gain", -12.0, 24.0,  "dB", "OUTPUT"),
+    ]
+
+    BLOCK_SIZE = 2048   # frames per audio callback (~46ms @ 44.1kHz)
+    # Was 512 (~12ms) — too tight for Gate+Compressor then
+    # Pitch+Reverb+Limiter to finish before the output device needed
+    # the next chunk, causing "output underflow" (silence/glitches
+    # instead of real audio) regardless of what the sliders were set
+    # to. If underflow still occurs on your machine, this can be
+    # raised further (4096 = ~93ms) at the cost of more latency.
+
+    def __init__(self, cfg):
+        self.cfg          = cfg
+        self._stream      = None
+        self._in_stream   = None
+        self._out_stream  = None
+        self._bridge_buf  = np.zeros(0, dtype=np.float32)
+        self._bridge_lock = threading.Lock()
+        self._running     = False
+        self._board_lock  = threading.Lock()
+        self._dynamics_board = None
+        self._fx_board       = None
+        self._makeup_mult = 1.0
+        self._out_buf = np.zeros(0, dtype=np.float32)
+        mp_cfg            = cfg.config.get("mic_processing", {})
+        self._preset_key  = mp_cfg.get("preset", "broadcast")
+        if self._preset_key not in self.PRESETS:
+            self._preset_key = "broadcast"
+        saved_custom = mp_cfg.get("custom_params", {})
+        if saved_custom:
+            self.PRESETS["custom"].update(saved_custom)
+        self._bypass      = False  # A/B monitor toggle — True = raw passthrough
+        self._gr_db       = 0.0
+        self._gr_lock     = threading.Lock()
+        self._last_error  = ""
+        self._rebuild_board()
+
+    # ── Preset management ───────────────────────────────────────────
+
+    def _rebuild_board(self):
+        if not HAS_PEDALBOARD:
+            with self._board_lock:
+                self._dynamics_board = None
+                self._fx_board       = None
+                self._makeup_mult    = 1.0
+            return
+        p = self.PRESETS.get(self._preset_key, self.PRESETS["broadcast"])
+        # Gate+Compressor only — this is the stage the GR meter measures.
+        dynamics_board = Pedalboard([
+            NoiseGate(threshold_db=p["gate_threshold_db"],
+                      ratio=p["gate_ratio"],
+                      attack_ms=p["gate_attack_ms"],
+                      release_ms=p["gate_release_ms"]),
+            Compressor(threshold_db=p["comp_threshold_db"],
+                       ratio=p["comp_ratio"],
+                       attack_ms=p["comp_attack_ms"],
+                       release_ms=p["comp_release_ms"]),
+        ])
+        # Just the Limiter — Pitch/Reverb were removed from live mic
+        # processing entirely (they never worked correctly in this
+        # streaming, block-by-block context and weren't worth chasing
+        # further; the one-off FX system for soundboard/recorder files
+        # elsewhere in this file is unaffected and still has both).
+        fx_board = Pedalboard([
+            Limiter(threshold_db=p["limiter_threshold_db"],
+                    release_ms=p["limiter_release_ms"]),
+        ])
+        mult = 10 ** (p["makeup_gain_db"] / 20.0)
+        with self._board_lock:
+            self._dynamics_board = dynamics_board
+            self._fx_board       = fx_board
+            self._makeup_mult    = mult
+
+    def set_preset(self, key: str):
+        """Switch presets live — safe to call while the stream is
+        running; the new board takes effect on the next audio block."""
+        if key not in self.PRESETS:
+            return
+        self._preset_key = key
+        self._rebuild_board()
+        mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+        mp_cfg["preset"] = key
+        self.cfg.save()
+
+    def get_preset(self) -> str:
+        return self._preset_key
+
+    def seed_custom_from(self, source_key: str):
+        """Copy a named preset's values into 'custom' and switch to it
+        — used when the person starts tweaking a slider while a named
+        preset is active, so they're adjusting FROM where they were
+        rather than from whatever 'custom' last held."""
+        if source_key not in self.PRESETS or source_key == "custom":
+            return
+        label = self.PRESETS["custom"]["label"]
+        self.PRESETS["custom"] = dict(self.PRESETS[source_key])
+        self.PRESETS["custom"]["label"] = label
+        self.set_preset("custom")
+
+    def set_param(self, key: str, value: float):
+        """Live-adjust a single Gate/Compressor/Limiter/makeup
+        parameter. Always writes into the 'custom' slot and switches
+        to it — if a named preset (Gentle/Broadcast/Aggressive) is
+        currently active, seed_custom_from() should be called first
+        (by the UI, once, on first touch) so the starting values match
+        what was actually playing rather than jumping to whatever
+        'custom' last held."""
+        valid_keys = {spec[0] for spec in self.PARAM_SPECS}
+        if key not in valid_keys:
+            return
+        if self._preset_key != "custom":
+            self.seed_custom_from(self._preset_key)
+        self.PRESETS["custom"][key] = float(value)
+        self._rebuild_board()
+        mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+        mp_cfg["preset"] = "custom"
+        mp_cfg.setdefault("custom_params", {})[key] = float(value)
+        # Not saved to disk on every slider tick (matches the pattern
+        # for other live sliders elsewhere) — call save_custom_params()
+        # when the person is done adjusting (e.g. dialog close).
+
+    def get_param(self, key: str) -> float:
+        preset = self.PRESETS.get(self._preset_key, self.PRESETS["broadcast"])
+        return float(preset.get(key, 0.0))
+
+    def save_custom_params(self):
+        mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+        mp_cfg["custom_params"] = {
+            k: v for k, v in self.PRESETS["custom"].items() if k != "label"}
+        self.cfg.save()
+
+    def set_bypass(self, bypass: bool):
+        """A/B monitor toggle — True sends the raw mic straight through
+        (no gate/compressor/pitch/reverb/limiter at all), False runs
+        the normal chain. Not persisted to config — purely a live
+        listening toggle for the current session."""
+        self._bypass = bool(bypass)
+
+    def get_bypass(self) -> bool:
+        return self._bypass
+
+    @staticmethod
+    def get_default_output_name():
+        """The system's current default playback device, by
+        sounddevice's own naming (matches what _resolve_device expects) —
+        used for the one-click Quick Test (monitor to speakers)."""
+        if not HAS_SOUNDDEVICE:
+            return None
+        try:
+            info = sd.query_devices(kind="output")
+            return info.get("name")
+        except Exception as e:
+            log.warning("MicProcessor.get_default_output_name: %s", e)
+            return None
+
+    # ── Live Pitch / Reverb ──────────────────────────────────────────
+    # ── Gain-reduction meter ─────────────────────────────────────────
+
+    def get_gain_reduction_db(self) -> float:
+        """Approximate gain reduction being applied right now (gate +
+        compressor + limiter combined, before makeup gain), smoothed
+        for display. This is a peak-based estimate for metering
+        purposes, not a sample-accurate GR trace."""
+        with self._gr_lock:
+            return self._gr_db
+
+    # ── Stream lifecycle ─────────────────────────────────────────────
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    @staticmethod
+    def _resolve_device(name: str, want_input: bool):
+        """Match a device by substring against sounddevice's device
+        list — same convention the rest of the app uses for matching
+        saved device names (e.g. 'CABLE-B' matches 'CABLE-B Input
+        (VB-Audio Cable B)').
+
+        Windows/PortAudio commonly lists the SAME virtual cable multiple
+        times, once per host API (MME, WASAPI, WDM-KS, DirectSound).
+        Voicemeeter's virtual cables are most reliably fed via MME or
+        DirectSound — WASAPI frequently opens without any error at all
+        but carries no audible signal through them. When more than one
+        match exists, this prefers MME, then DirectSound, then WASAPI,
+        over whatever would otherwise enumerate first.
+        """
+        if not name:
+            return None
+        try:
+            hostapis = sd.query_hostapis()
+            matches = []
+            for i, d in enumerate(sd.query_devices()):
+                ch = (d["max_input_channels"] if want_input
+                      else d["max_output_channels"])
+                if ch > 0 and name.lower() in d["name"].lower():
+                    api_name = hostapis[d["hostapi"]]["name"]
+                    matches.append((i, d["name"], api_name))
+            if not matches:
+                return None
+            if len(matches) > 1:
+                log.info(
+                    "MicProcessor._resolve_device: %d devices matched "
+                    "'%s' — %s",
+                    len(matches), name,
+                    "; ".join(f"idx {i} '{n}' via {a}"
+                             for i, n, a in matches))
+                for pref in ("mme", "directsound", "wasapi"):
+                    for i, n, a in matches:
+                        if pref in a.lower():
+                            log.info(
+                                "MicProcessor._resolve_device: preferring "
+                                "%s variant -> idx %d '%s' via %s",
+                                pref.upper(), i, n, a)
+                            return i
+                log.warning(
+                    "MicProcessor._resolve_device: no MME/DirectSound/"
+                    "WASAPI variant found among matches for '%s' — using "
+                    "the first match (idx %d via %s).",
+                    name, matches[0][0], matches[0][2])
+            return matches[0][0]
+        except Exception as e:
+            log.warning("MicProcessor._resolve_device: %s", e)
+        return None
+
+    def start(self, input_device: str, output_device: str) -> bool:
+        """Start real-time processing using two INDEPENDENT streams (one
+        for capture, one for playback) bridged by a small buffer —
+        NOT a single combined duplex stream. PortAudio frequently
+        refuses to open one stream spanning two unrelated devices
+        (especially across host APIs, e.g. a physical mic + a virtual
+        cable) with "Illegal combination of I/O devices" — running two
+        separate streams sidesteps that restriction entirely, since
+        each only has to work with its own device.
+        input_device and output_device are substrings matched against
+        sounddevice's device names (e.g. input_device='Ffine Mic',
+        output_device='CABLE-B')."""
+        if not HAS_SOUNDDEVICE or not HAS_PEDALBOARD:
+            self._last_error = ("Missing sounddevice or pedalboard — "
+                                 "run: pip install sounddevice pedalboard")
+            log.warning("MicProcessor.start: %s", self._last_error)
+            return False
+
+        self.stop()  # ensure no duplicate stream is left running
+
+        try:
+            in_idx  = self._resolve_device(input_device,  want_input=True)
+            out_idx = self._resolve_device(output_device, want_input=False)
+            if in_idx is None:
+                self._last_error = f"Input device not found: {input_device}"
+                log.warning("MicProcessor.start: %s", self._last_error)
+                return False
+            if out_idx is None:
+                self._last_error = f"Output device not found: {output_device}"
+                log.warning("MicProcessor.start: %s", self._last_error)
+                return False
+
+            in_info  = sd.query_devices(in_idx,  kind="input")
+            out_info = sd.query_devices(out_idx, kind="output")
+            in_sr    = int(in_info.get("default_samplerate") or 44100)
+            out_sr   = int(out_info.get("default_samplerate") or in_sr)
+            resample_needed = (in_sr != out_sr)
+            if resample_needed:
+                log.info(
+                    "MicProcessor.start: capturing at %dHz ('%s'), "
+                    "playing out at %dHz ('%s') — resampling between "
+                    "the two independent streams.",
+                    in_sr, input_device, out_sr, output_device)
+
+            self._bridge_buf  = np.zeros(0, dtype=np.float32)
+            self._bridge_lock = threading.Lock()
+
+            def _input_callback(indata, frames, time_info, status):
+                if status:
+                    log.warning("MicProcessor input stream status: %s", status)
+                try:
+                    mono_in = indata[:, 0] if indata.ndim > 1 else indata
+
+                    if self._bypass:
+                        # A/B monitor: raw passthrough, no processing.
+                        out_mono = mono_in
+                        with self._gr_lock:
+                            self._gr_db = 0.0
+                    else:
+                        with self._board_lock:
+                            dynamics = self._dynamics_board
+                            fx       = self._fx_board
+                            makeup   = self._makeup_mult
+                        if dynamics is None or fx is None:
+                            out_mono = mono_in
+                        else:
+                            block = mono_in.reshape(1, -1).astype(np.float32)
+                            pre_peak = (float(np.max(np.abs(block)))
+                                       if block.size else 0.0)
+
+                            # Stage 1 — Gate + Compressor. GR measured
+                            # here, before the Limiter touches the signal.
+                            dyn_out = dynamics(block, in_sr, reset=False)
+                            post_dyn_peak = (float(np.max(np.abs(dyn_out)))
+                                             if dyn_out.size else 0.0)
+
+                            # Stage 2 — Limiter.
+                            processed = fx(dyn_out, in_sr, reset=False)
+                            processed = np.clip(processed * makeup, -1.0, 1.0)
+                            out_mono = (processed[0] if processed.size
+                                       else np.zeros(0, dtype=np.float32))
+
+                            if pre_peak > 1e-6 and post_dyn_peak > 1e-6:
+                                gr = max(0.0, 20 * float(
+                                    np.log10(pre_peak / post_dyn_peak)))
+                            else:
+                                gr = 0.0
+                            with self._gr_lock:
+                                self._gr_db = self._gr_db * 0.7 + gr * 0.3
+
+                    if resample_needed and out_mono.size:
+                        new_len = max(1, int(round(
+                            out_mono.size * out_sr / in_sr)))
+                        out_mono = np.interp(
+                            np.linspace(0, out_mono.size - 1, new_len),
+                            np.arange(out_mono.size), out_mono
+                        ).astype(np.float32)
+
+                    with self._bridge_lock:
+                        self._bridge_buf = np.concatenate(
+                            [self._bridge_buf, out_mono])
+                        # Safety cap so a stalled output stream can't
+                        # let latency creep up unbounded.
+                        max_buf = out_sr  # ~1 second
+                        if len(self._bridge_buf) > max_buf:
+                            self._bridge_buf = self._bridge_buf[-max_buf:]
+                except Exception as e:
+                    log.warning("MicProcessor input callback error: %s", e)
+
+            def _output_callback(outdata, frames, time_info, status):
+                if status:
+                    log.warning("MicProcessor output stream status: %s", status)
+                try:
+                    with self._bridge_lock:
+                        buf = self._bridge_buf
+                        if len(buf) >= frames:
+                            out_mono = buf[:frames]
+                            self._bridge_buf = buf[frames:]
+                        else:
+                            pad = np.zeros(frames - len(buf), dtype=np.float32)
+                            out_mono = np.concatenate([buf, pad])
+                            self._bridge_buf = np.zeros(0, dtype=np.float32)
+                    outdata[:, 0] = out_mono
+                    if outdata.shape[1] > 1:
+                        outdata[:, 1] = out_mono
+                except Exception as e:
+                    log.warning("MicProcessor output callback error: %s", e)
+                    try:
+                        outdata.fill(0)
+                    except Exception:
+                        pass
+
+            self._in_stream = sd.InputStream(
+                device=in_idx, samplerate=in_sr,
+                blocksize=self.BLOCK_SIZE, channels=1,
+                dtype="float32", callback=_input_callback)
+            self._out_stream = sd.OutputStream(
+                device=out_idx, samplerate=out_sr,
+                blocksize=self.BLOCK_SIZE, channels=2,
+                dtype="float32", callback=_output_callback)
+            self._in_stream.start()
+            self._out_stream.start()
+            self._stream = True  # sentinel — is_running checks this
+
+            self._running    = True
+            self._last_error = ""
+            log.info("MicProcessor started: '%s' @ %dHz -> '%s' @ %dHz",
+                     input_device, in_sr, output_device, out_sr)
+            return True
+        except Exception as e:
+            self._last_error = str(e)
+            log.warning("MicProcessor.start failed: %s", e)
+            self._running = False
+            self._stream  = None
+            try:
+                if getattr(self, "_in_stream", None):
+                    self._in_stream.close()
+            except Exception:
+                pass
+            try:
+                if getattr(self, "_out_stream", None):
+                    self._out_stream.close()
+            except Exception:
+                pass
+            self._in_stream  = None
+            self._out_stream = None
+            return False
+
+    def stop(self):
+        for attr in ("_in_stream", "_out_stream"):
+            s = getattr(self, attr, None)
+            if s is not None:
+                try:
+                    s.stop()
+                    s.close()
+                except Exception as e:
+                    log.warning("MicProcessor.stop (%s): %s", attr, e)
+                setattr(self, attr, None)
+        self._stream = None
+        self._running = False
+        self._bypass = False
+        self._out_buf = np.zeros(0, dtype=np.float32)
+        with self._bridge_lock:
+            self._bridge_buf = np.zeros(0, dtype=np.float32)
+        with self._gr_lock:
+            self._gr_db = 0.0

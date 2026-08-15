@@ -22,9 +22,10 @@ from PyInstaller.utils.hooks import collect_all
 block_cipher = None
 
 datas = [
-    ('assets', 'assets'),
     ('help.html', '.'),
 ]
+if os.path.exists('assets'):
+    datas.append(('assets', 'assets'))
 binaries = []
 hiddenimports = [
     'pycaw',

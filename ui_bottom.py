@@ -1,5 +1,5 @@
 """
-ui_bottom.py — Broadcast Backpack v6.0.0
+ui_bottom.py — IceCat Show Companion v4.1.0
 BottomStrip   : full-width bottom bar
 QueuePanel    : drag-and-drop music queue with transport
 NowPlayingBar : current track + progress + waveform VU
@@ -13,7 +13,7 @@ from pathlib import Path
 from config import C, lighten
 from audio  import AudioManager, CH_QUEUE
 
-log = logging.getLogger("broadcast.bottom")
+log = logging.getLogger("icecat.bottom")
 
 try:
     from tkinterdnd2 import DND_FILES
@@ -63,7 +63,8 @@ class HorizontalVU(tk.Canvas):
     def _tick(self):
         try:
             target = float(self._fn())
-        except Exception:
+        except Exception as e:
+            log.warning("ui_bottom.py:_tick: %s", e)
             target = 0.0
         if target > self._level:
             self._level = self._level * (1-self.ATTACK) + target * self.ATTACK
@@ -185,7 +186,8 @@ class NowPlayingBar(ctk.CTkFrame):
         """Stop all playing audio."""
         try:
             self.audio.stop_all()
-        except Exception:
+        except Exception as e:
+            log.warning("ui_bottom.py:_stop_all: %s", e)
             pass
 
     def _tick(self):
@@ -200,7 +202,10 @@ class NowPlayingBar(ctk.CTkFrame):
                 bank       = info.get("bank", "")
                 start      = info.get("start", _t.monotonic())
                 dur        = info.get("duration", 0.0)
-                elapsed    = _t.monotonic() - start
+                if info.get("paused", False):
+                    elapsed = info.get("paused_elapsed", 0.0)
+                else:
+                    elapsed = _t.monotonic() - start
 
                 # Full label, no truncation
                 self._np_lbl.configure(text=label if label else "—")
@@ -218,7 +223,8 @@ class NowPlayingBar(ctk.CTkFrame):
                         try:
                             flash_secs = int(self.cfg.config.get(
                                 "nowplaying_flash_secs", 30))
-                        except Exception:
+                        except Exception as e:
+                            log.warning("ui_bottom.py:_tick: %s", e)
                             pass
 
                     if 0 < rem < flash_secs:
@@ -264,7 +270,8 @@ class NowPlayingBar(ctk.CTkFrame):
             # Always show live date/time
             self._dt_lbl.configure(
                 text=_dt.now().strftime("%I:%M %p  %A, %m/%d/%Y"))
-        except Exception:
+        except Exception as e:
+            log.warning("ui_bottom.py:_tick: %s", e)
             pass
         self.after(500, self._tick)
 
@@ -288,7 +295,8 @@ class NowPlayingBar(ctk.CTkFrame):
             self._vu_r_inner.configure(bg=vu_color(right))
             self._vu_l_inner.place(x=0, y=0, width=int(w * left), relheight=1)
             self._vu_r_inner.place(x=0, y=0, width=int(w * right), relheight=1)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_bottom.py:_update_vu: %s", e)
             pass
 
 
@@ -338,5 +346,6 @@ class BottomStrip(ctk.CTkFrame):
         """Refresh bottom strip colors after theme change."""
         try:
             self.configure(fg_color=C["bg2"])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_bottom.py:refresh_theme: %s", e)
             pass

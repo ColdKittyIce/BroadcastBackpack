@@ -1,14 +1,14 @@
 """
-analytics.py — Broadcast Backpack v6.0.0
+analytics.py — IceCat Show Companion (Experimental)
 Tracks per-show statistics and saves them as JSON files.
-Each completed show saves one file to ~/BroadcastBackpack/analytics/
+Each completed show saves one file to ~/IceCatCompanion_v4_exp/analytics/
 """
 
 import json, logging
 from pathlib import Path
 from datetime import datetime
 
-log = logging.getLogger("broadcast.analytics")
+log = logging.getLogger("icecat.analytics")
 
 
 class AnalyticsManager:
@@ -97,8 +97,8 @@ class AnalyticsManager:
         for f in sorted(self._dir.glob("show_*.json"), reverse=True):
             try:
                 records.append(json.loads(f.read_text(encoding="utf-8")))
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("analytics.py:load_all: %s", e)
         return records
 
     def get_totals(self) -> dict:

@@ -1,11 +1,11 @@
 """
-network.py — Broadcast Backpack v6.0.0
+network.py — IceCat Show Companion v3.0
 NetworkMonitor  : polls TCP connection to stream host
 DiscordWebhook  : fires go-live notifications
 """
 
 import socket, threading, time, logging, requests
-log = logging.getLogger("broadcast.net")
+log = logging.getLogger("icecat.net")
 
 
 class NetworkMonitor:
@@ -36,17 +36,20 @@ class NetworkMonitor:
         return self._connected
 
     def _loop(self):
-        prev = False
+        prev = None    # no prior state — first poll is informational only
         while self._running:
             cur = self._check()
-            if cur != prev:
+            if prev is None:
+                # First poll — just record state, don't notify
                 self._connected = cur
-                prev = cur
+            elif cur != prev:
+                self._connected = cur
                 if self._callback:
                     try:
                         self._callback(cur)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.warning("network.py:_loop: %s", e)
+            prev = cur
             time.sleep(self.POLL_INTERVAL)
 
     def _check(self) -> bool:
@@ -54,18 +57,20 @@ class NetworkMonitor:
             with socket.create_connection(
                     (self.host, self.port), timeout=3.0):
                 return True
-        except Exception:
+        except Exception as e:
+            log.warning("network.py:_check: %s", e)
             return False
 
 
 class DiscordWebhook:
     """Sends a simple POST notification to a Discord webhook URL."""
 
-    def fire(self, url: str, message: str):
+    def fire(self, url: str, message: str, prankcast_url: str = ""):
         if not url:
             return
+        text = message.replace("{url}", prankcast_url)
         threading.Thread(
-            target=self._send, args=(url, message), daemon=True).start()
+            target=self._send, args=(url, text), daemon=True).start()
 
     def _send(self, url: str, text: str):
         try:
@@ -112,25 +117,29 @@ class MicroSIPListener:
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(b"ok")
-                except Exception:
+                except Exception as e:
+                    log.warning("network.py:do_GET: %s", e)
                     pass
 
             def log_message(self, *a):
                 pass  # suppress HTTP logs
 
-        import logging as _log
-        _logger = _log.getLogger("broadcast.microsip")
         try:
             self._server = http.server.HTTPServer(
                 ("127.0.0.1", self.PORT), _Handler)
             self._thread = threading.Thread(
                 target=self._server.serve_forever, daemon=True)
             self._thread.start()
-            _logger.info(
-                f"MicroSIP listener started on port {self.PORT}")
+            log.info("MicroSIP listener started on port %s", self.PORT)
         except Exception as e:
-            _logger.warning(
-                f"MicroSIP listener failed to start: {e}")
+            log.warning("MicroSIP listener failed to start: %s", e)
+            try:
+                self.app.notify(
+                    f"MicroSIP listener failed to start on port "
+                    f"{self.PORT} — call stamps won't fire: {e}",
+                    "error")
+            except Exception:
+                pass
 
     def stop(self):
         if self._server:
@@ -141,7 +150,8 @@ class MicroSIPListener:
         """Called on the Tk main thread via after(0, ...)."""
         try:
             sl = self.app.right_panel.session_log
-        except Exception:
+        except Exception as e:
+            log.warning("network.py:_handle: %s", e)
             return
 
         elapsed_secs = self._get_elapsed()
@@ -174,7 +184,8 @@ class MicroSIPListener:
             m = getattr(self.app, "_live_m", 0)
             s = getattr(self.app, "_live_s", 0)
             return h * 3600 + m * 60 + s
-        except Exception:
+        except Exception as e:
+            log.warning("network.py:_get_elapsed: %s", e)
             return None
 
     @staticmethod
