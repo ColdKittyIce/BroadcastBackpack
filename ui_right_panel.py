@@ -1,20 +1,25 @@
 """
-ui_right_panel.py — Broadcast Backpack v6.0.0
+ui_right_panel.py — IceCat Show Companion v4.1.0
 RightPanel      : fixed-width right column
 ToolsSection    : Quick Folders + Website launcher
 NotesSection    : two-tab notepad with autosave
 SessionLogSection: timestamped session log
 """
 
-import os, time, webbrowser, tkinter as tk, logging
+import os, re, time, webbrowser, tkinter as tk, logging
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
 from datetime import datetime
 from pathlib import Path
 
-from config import C, SESSION_DIR, DATA_DIR, lighten
+from config import C, SESSION_DIR, DATA_DIR, APP_NAME, lighten
+from ui_toast import notify as _notify
+from ui_midi_learn import attach_midi_learn
+from ui_tooltip import add_tooltip
+from prankcast_chat import DOCK_WINDOW_TITLE
+import chat_dock
 
-log = logging.getLogger("broadcast.panel")
+log = logging.getLogger("icecat.panel")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -104,27 +109,44 @@ class ToolsSection(ctk.CTkFrame):
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
             command=self._launch
         ).pack(side="left", padx=(0, 2))
-        ctk.CTkButton(
+        _site_add_btn = ctk.CTkButton(
             web_f, text="+", width=26, height=26,
             corner_radius=5,
             fg_color=C["btn"],
             font=ctk.CTkFont("Segoe UI", 12, "bold"),
             command=self._add_site
-        ).pack(side="left", padx=(0, 2))
-        ctk.CTkButton(
+        )
+        _site_add_btn.pack(side="left", padx=(0, 2))
+        add_tooltip(_site_add_btn, "Add a website")
+        _site_import_btn = ctk.CTkButton(
             web_f, text="📥", width=26, height=26,
             corner_radius=5,
             fg_color=C["btn"],
             font=ctk.CTkFont("Segoe UI", 11),
             command=self._import_sites
-        ).pack(side="left", padx=(0, 2))
-        ctk.CTkButton(
+        )
+        _site_import_btn.pack(side="left", padx=(0, 2))
+        add_tooltip(_site_import_btn, "Import a list of websites")
+        _site_del_btn = ctk.CTkButton(
             web_f, text="🗑", width=26, height=26,
             corner_radius=5,
             fg_color=C["btn"],
             font=ctk.CTkFont("Segoe UI", 11),
             command=self._del_site
-        ).pack(side="left")
+        )
+        _site_del_btn.pack(side="left")
+        add_tooltip(_site_del_btn, "Remove selected website")
+        
+        # Prankcast Chat launcher
+        ctk.CTkButton(
+            web_f, text="📺 Chat", width=70, height=26,
+            corner_radius=5,
+            fg_color=C["amber"],
+            hover_color=lighten(C["amber"], 1.2),
+            text_color=C["bg"],
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            command=self._open_prankcast_chat
+        ).pack(side="right")
         
         self._refresh_sites()
 
@@ -337,7 +359,8 @@ class ToolsSection(ctk.CTkFrame):
                     from urllib.parse import urlparse
                     parsed = urlparse(url)
                     label = parsed.netloc.replace("www.", "")[:20]
-                except Exception:
+                except Exception as e:
+                    log.warning("ui_right_panel.py:_import_sites: %s", e)
                     label = url[:20]
 
             if not url:
@@ -362,6 +385,32 @@ class ToolsSection(ctk.CTkFrame):
             "Import Complete",
             f"Added {added} site(s)." +
             (f"\nSkipped {skipped} duplicate(s)." if skipped else ""))
+
+    def _open_prankcast_chat(self):
+        """Open Prankcast chat in a pinned window (own process, via
+        pywebview) instead of a regular browser tab. Falls back to the
+        browser if pywebview isn't installed."""
+        username = self.cfg.config.get("prankcast_username", "icecat")
+        url = f"https://prankcast.com/{username}/chat"
+
+        from prankcast_chat import dependencies_ok
+        if not dependencies_ok():
+            messagebox.showwarning(
+                "Pywebview Not Installed",
+                "The pinned chat window needs the 'pywebview' package.\n\n"
+                "Run:  pip install pywebview\n\n"
+                "Opening in your browser instead for now.")
+            webbrowser.open(url)
+            return
+
+        try:
+            app = self.winfo_toplevel()
+            opened = app.chat_window.open(url)
+            if not opened:
+                _notify(self, "Chat window is already open", "info")
+        except Exception as e:
+            log.warning("ui_right_panel.py:_open_prankcast_chat: %s", e)
+            webbrowser.open(url)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -513,8 +562,8 @@ class NotesSection(ctk.CTkFrame):
         if self.session_log:
             try:
                 self.session_log.log_event("⭐ Gold Moment")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("ui_right_panel.py:_insert_gold: %s", e)
 
     def save_all(self):
         """Save all tabs to config silently (no dialog)."""
@@ -614,8 +663,7 @@ NOTES:
             if self._cur_tab != 0:
                 self._switch(0)
         except Exception as e:
-            import logging
-            logging.getLogger("broadcast.panel").warning(f"populate_show_template: {e}")
+            log.warning("populate_show_template: %s", e)
 
     def _schedule_autosave(self):
         interval = max(30, self.cfg.config.get(
@@ -662,30 +710,61 @@ class SessionLogSection(ctk.CTkFrame):
             font=("Segoe UI", 12), cursor="hand2",
             command=self._toggle_pause)
         self._pause_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(self._pause_btn, "Pause / resume auto-scroll")
 
-        tk.Button(bar, text="📋",
+        _copy_btn = tk.Button(bar, text="📋",
                   bg=C["btn"], fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=6,
                   font=("Segoe UI", 12), cursor="hand2",
-                  command=self._copy_summary
-                  ).pack(side="left", padx=2, pady=2)
+                  command=self._copy_summary)
+        _copy_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(_copy_btn, "Copy full log to clipboard")
 
-        tk.Button(bar, text="💾",
+        _export_btn = tk.Button(bar, text="💾",
                   bg=C["btn"], fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=6,
                   font=("Segoe UI", 12), cursor="hand2",
-                  command=self._export
-                  ).pack(side="left", padx=2, pady=2)
+                  command=self._export)
+        _export_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(_export_btn, "Export log to a .txt file")
 
-        tk.Button(bar, text="🗑",
+        _prankcast_btn = tk.Button(bar, text="📺",
                   bg=C["btn"], fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=6,
                   font=("Segoe UI", 12), cursor="hand2",
-                  command=self._clear_log
-                  ).pack(side="left", padx=2, pady=2)
+                  command=self._export_prankcast)
+        _prankcast_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(_prankcast_btn,
+                    "Copy Prankcast /t timestamp commands to clipboard")
+
+        _clear_btn = tk.Button(bar, text="🗑",
+                  bg=C["btn"], fg=C["text_dim"],
+                  activebackground=C["btn_hover"],
+                  relief="flat", bd=0, padx=6,
+                  font=("Segoe UI", 12), cursor="hand2",
+                  command=self._clear_log)
+        _clear_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(_clear_btn, "Clear the log (asks to confirm)")
+
+        # Streaming Mode — masks phone numbers in the on-screen log only.
+        # The underlying entries/exports/backups always keep the real number.
+        self._mask_btn = tk.Button(
+            bar,
+            text=self._mask_icon(),
+            bg=C["btn"],
+            fg=(C["amber"] if self.cfg.config.get("stream_mask_numbers")
+                else C["text_dim"]),
+            activebackground=C["btn_hover"],
+            relief="flat", bd=0, padx=6,
+            font=("Segoe UI", 12), cursor="hand2",
+            command=self._toggle_mask)
+        self._mask_btn.pack(side="left", padx=2, pady=2)
+        add_tooltip(self._mask_btn,
+                    "Toggle Streaming Mode — masks caller numbers on\n"
+                    "screen only (saved log always keeps the real number)")
 
         # ── Call buttons ──────────────────────────────────────────
         call_row = tk.Frame(self, bg=C["bg2"])
@@ -800,12 +879,9 @@ class SessionLogSection(ctk.CTkFrame):
         raw  = self._stamp_var.get().strip()
         note = "" if raw == self._PLACEHOLDER else raw
         ts   = self._ts()
-        text = f"📌 {note}" if note else "📌"
-        self._entries.append({"ts": ts, "type": "stamp", "text": note})
-        self._write([
-            (f"[{ts}] ", "ts"),
-            (text,       "stamp"),
-        ])
+        e = {"ts": ts, "type": "stamp", "text": note}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
         self._stamp_var.set("")
         self._stamp_entry.configure(fg=C["text"])
         self._stamp_entry.focus_set()
@@ -814,9 +890,9 @@ class SessionLogSection(ctk.CTkFrame):
 
     def _do_start_call(self):
         ts = self._ts()
-        self._entries.append({"ts": ts, "type": "event",
-                               "text": "📞 Call started"})
-        self._write([(f"[{ts}] ", "ts"), ("📞 Call started", "event")])
+        e = {"ts": ts, "type": "event", "text": "📞 Call started"}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
         self._call_start_btn.configure(
             state="disabled", bg=C["btn"], fg=C["text_dim"])
         self._call_end_btn.configure(
@@ -824,21 +900,22 @@ class SessionLogSection(ctk.CTkFrame):
         # Tell header to start the badge timer
         try:
             self.winfo_toplevel().header.start_call_from_log()
-        except Exception:
-            pass
+        except Exception as e2:
+            log.warning("ui_right_panel.py:_do_start_call: %s", e2)
 
     def _do_end_call(self):
         elapsed = 0
         try:
             elapsed = self.winfo_toplevel().header.end_call_from_log()
-        except Exception:
-            pass
+        except Exception as e2:
+            log.warning("ui_right_panel.py:_do_end_call: %s", e2)
         mm, ss = elapsed // 60, elapsed % 60
         dur = f"{mm:02d}:{ss:02d}"
         ts  = self._ts()
         txt = f"📞 Call ended — duration {dur}"
-        self._entries.append({"ts": ts, "type": "event", "text": txt})
-        self._write([(f"[{ts}] ", "ts"), (txt, "event")])
+        e = {"ts": ts, "type": "event", "text": txt}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
         self._call_start_btn.configure(
             state="normal", bg=C["green_dim"], fg=C["text_hi"])
         self._call_end_btn.configure(
@@ -877,28 +954,21 @@ class SessionLogSection(ctk.CTkFrame):
 
     def log_event(self, text: str):
         ts = self._ts()
-        self._entries.append({"ts": ts, "type": "event", "text": text})
-        self._write([
-            (f"[{ts}] ", "ts"),
-            (text, "event"),
-        ])
+        e = {"ts": ts, "type": "event", "text": text}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
 
     def log_live_start(self):
         ts = self._ts()
-        self._entries.append({"ts": ts, "type": "live_start"})
-        self._write([
-            (f"[{ts}] ", "ts"),
-            ("🔴 WENT LIVE", "live"),
-        ])
+        e = {"ts": ts, "type": "live_start"}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
 
     def log_live_end(self, duration: str):
         ts = self._ts()
-        self._entries.append({"ts": ts, "type": "live_end",
-                               "duration": duration})
-        self._write([
-            (f"[{ts}] ", "ts"),
-            (f"⏹ ENDED LIVE  ({duration})", "live"),
-        ])
+        e = {"ts": ts, "type": "live_end", "duration": duration}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
 
     def log_sound(self, label: str, path: str,
                   duration: float, from_queue: bool = False):
@@ -907,27 +977,115 @@ class SessionLogSection(ctk.CTkFrame):
         dur_str = (f"{int(duration//60)}:{int(duration%60):02d}"
                    if duration > 0 else "--:--")
         src_tag = "Queue" if from_queue else "Board"
-        self._entries.append({"ts": ts, "type": "sound",
-                               "label": label, "duration": dur_str})
-        self._write([
-            (f"[{ts}] ", "ts"),
-            (f"▶ {label}", "label"),
-            (f"  ({dur_str}) [{src_tag}]", "ts"),
-        ])
+        e = {"ts": ts, "type": "sound", "label": label,
+             "duration": dur_str, "source": src_tag}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
 
     def log_countdown_start(self, mm: int, ss: int):
         ts = self._ts()
-        self._write([
-            (f"[{ts}] ", "ts"),
-            (f"⏱ Countdown started: {mm:02d}:{ss:02d}", "event"),
-        ])
+        e = {"ts": ts, "type": "countdown_start", "mm": mm, "ss": ss}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
 
     def log_countdown_end(self):
         ts = self._ts()
-        self._write([
-            (f"[{ts}] ", "ts"),
-            ("⏱ Countdown finished", "event"),
-        ])
+        e = {"ts": ts, "type": "countdown_end"}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
+
+    # ── Streaming Mode — number masking ─────────────────────────────
+    #
+    # Masks the caller ID portion of call-related lines in the on-screen
+    # log ONLY. self._entries (used for Copy Summary, Export, marker
+    # export, and the autosave/backup files) always keeps the real
+    # number — masking is purely a redraw of what's drawn into the
+    # tk.Text widget.
+
+    _CALL_LINE_RE = re.compile(r'^(📞 Call (?:started|ended))((?: — .+)?)$')
+
+    def _mask_icon(self) -> str:
+        return "🙈" if self.cfg.config.get("stream_mask_numbers") else "🙉"
+
+    def _mask_call_text(self, text: str) -> str:
+        """Replace the caller-ID segment of a call line with a full mask,
+        leaving any 'duration ...' segment untouched. Non-call lines are
+        returned unchanged."""
+        m = self._CALL_LINE_RE.match(text)
+        if not m:
+            return text
+        prefix, rest = m.groups()
+        if not rest:
+            return text
+        # rest starts with " — "; segments were joined with " — " by the
+        # caller (network.py), so split back into pieces on that exact
+        # delimiter — the first piece is always empty (from the leading
+        # " — ").
+        pieces = rest.split(" — ")[1:]
+        masked_pieces = [
+            p if p.strip().lower().startswith("duration") else "••••••••••"
+            for p in pieces
+        ]
+        return prefix + "".join(f" — {p}" for p in masked_pieces)
+
+    def _entry_to_parts(self, e: dict) -> list:
+        """Build (text, tag) parts for a stored entry, applying number
+        masking if Streaming Mode is on. Used for both live writes and
+        full log refreshes."""
+        t  = e.get("type", "")
+        ts = e.get("ts", "")
+        mask = self.cfg.config.get("stream_mask_numbers", False)
+
+        if t == "live_start":
+            return [(f"[{ts}] ", "ts"), ("🔴 WENT LIVE", "live")]
+        if t == "live_end":
+            return [(f"[{ts}] ", "ts"),
+                    (f"⏹ ENDED LIVE  ({e.get('duration','')})", "live")]
+        if t == "sound":
+            dur_str = e.get("duration", "--:--")
+            src_tag = e.get("source", "Board")
+            return [(f"[{ts}] ", "ts"),
+                    (f"▶ {e.get('label','')}", "label"),
+                    (f"  ({dur_str}) [{src_tag}]", "ts")]
+        if t == "stamp":
+            note = e.get("text", "")
+            text = f"📌 {note}" if note else "📌"
+            return [(f"[{ts}] ", "ts"), (text, "stamp")]
+        if t == "countdown_start":
+            mm, ss = e.get("mm", 0), e.get("ss", 0)
+            return [(f"[{ts}] ", "ts"),
+                    (f"⏱ Countdown started: {mm:02d}:{ss:02d}", "event")]
+        if t == "countdown_end":
+            return [(f"[{ts}] ", "ts"), ("⏱ Countdown finished", "event")]
+        # "event" — covers manual/MicroSIP call lines, panic, stream status, etc.
+        text = e.get("text", "")
+        if mask:
+            text = self._mask_call_text(text)
+        return [(f"[{ts}] ", "ts"), (text, "event")]
+
+    def _refresh_log_display(self):
+        """Re-render every stored entry into the log widget, honoring the
+        current Streaming Mode mask setting. Underlying entries are never
+        modified — this only redraws the on-screen text."""
+        was_paused = self._paused
+        self._log.configure(state="normal")
+        self._log.delete("1.0", "end")
+        self._log.configure(state="disabled")
+        self._paused = True  # avoid scroll-jank while re-writing
+        for e in self._entries:
+            self._write(self._entry_to_parts(e))
+        self._paused = was_paused
+        if not self._paused:
+            self._log.see("end")
+
+    def _toggle_mask(self):
+        new_val = not self.cfg.config.get("stream_mask_numbers", False)
+        self.cfg.config["stream_mask_numbers"] = new_val
+        self.cfg.save()
+        self._mask_btn.configure(
+            text=self._mask_icon(),
+            fg=C["amber"] if new_val else C["text_dim"])
+        self._refresh_log_display()
 
     def _toggle_pause(self):
         self._paused = not self._paused
@@ -941,7 +1099,8 @@ class SessionLogSection(ctk.CTkFrame):
         try:
             import pyperclip
             pyperclip.copy(self._build_summary())
-        except Exception:
+        except Exception as e:
+            log.warning("ui_right_panel.py:_copy_summary: %s", e)
             self.clipboard_clear()
             self.clipboard_append(self._build_summary())
 
@@ -1002,6 +1161,75 @@ class SessionLogSection(ctk.CTkFrame):
                 import tkinter.messagebox as mb
                 mb.showerror("Export Failed", str(e))
 
+    def _export_prankcast(self):
+        """Export timestamps in Prankcast /t format for chat replay sync."""
+        import tkinter.messagebox as mb
+        
+        # Build Prankcast timestamp commands
+        lines = []
+        lines.append("# Prankcast Timestamp Commands")
+        lines.append("# Paste these into Prankcast chat during replay")
+        lines.append("# Format: /t HH:MM:SS -tag Optional notes")
+        lines.append("")
+        
+        for e in self._entries:
+            ts = e.get("timestamp", "")
+            t = e.get("type", "")
+            
+            # Convert timestamp to HH:MM:SS format
+            # Expected input: "HH:MM:SS" or "MM:SS" 
+            if ts:
+                parts = ts.split(":")
+                if len(parts) == 2:
+                    ts_formatted = f"00:{parts[0]:>02}:{parts[1]:>02}"
+                elif len(parts) == 3:
+                    ts_formatted = f"{parts[0]:>02}:{parts[1]:>02}:{parts[2]:>02}"
+                else:
+                    ts_formatted = ts
+            else:
+                continue
+            
+            # Create Prankcast /t command based on entry type
+            if t == "sound":
+                label = e.get("label", "Sound")
+                lines.append(f"/t {ts_formatted} -sound {label}")
+            elif t == "call_start":
+                name = e.get("caller_name", "")
+                if name:
+                    lines.append(f"/t {ts_formatted} -call Call started: {name}")
+                else:
+                    lines.append(f"/t {ts_formatted} -call Call started")
+            elif t == "call_end":
+                dur = e.get("duration", "")
+                lines.append(f"/t {ts_formatted} -call Call ended ({dur})")
+            elif t == "countdown_end":
+                lines.append(f"/t {ts_formatted} -timer Countdown finished")
+            elif t in ("event", "stamp"):
+                text = e.get("text", "")
+                # Clean text for Prankcast command
+                text = text.replace("\n", " ").strip()
+                if text.startswith("📌"):
+                    lines.append(f"/t {ts_formatted} -lap {text[2:].strip()}")
+                elif text.startswith("▶"):
+                    lines.append(f"/t {ts_formatted} -play {text[2:].strip()}")
+                else:
+                    lines.append(f"/t {ts_formatted} {text}")
+        
+        if len(lines) <= 4:
+            mb.showinfo("No Timestamps", "No log entries to export.")
+            return
+        
+        # Copy to clipboard
+        content = "\n".join(lines)
+        self.clipboard_clear()
+        self.clipboard_append(content)
+        
+        mb.showinfo(
+            "Prankcast Export",
+            f"Copied {len(lines) - 4} timestamp commands to clipboard!\n\n"
+            "Paste into Prankcast chat during replay to sync timestamps."
+        )
+
     def _schedule_autosave(self):
         interval = max(60, self.cfg.config.get(
             "log_autosave_interval", 120)) * 1000
@@ -1016,6 +1244,15 @@ class SessionLogSection(ctk.CTkFrame):
                 f.write(self._build_summary())
         except Exception as e:
             log.warning(f"Session autosave: {e}")
+            # Don't spam the user — only warn on the first failure of a run.
+            if not getattr(self, "_autosave_warned", False):
+                self._autosave_warned = True
+                _notify(self,
+                        f"Session log autosave failing: {e}",
+                        "error")
+        else:
+            # Reset warning flag on success
+            self._autosave_warned = False
         self._schedule_autosave()
 
 
@@ -1057,21 +1294,23 @@ class BitsBoardSection(ctk.CTkFrame):
                   command=self._add_new
                   ).pack(side="left", padx=(0, 3))
 
-        tk.Button(bar, text="↺",
+        _bits_open_btn = tk.Button(bar, text="📄",
                   bg=C["btn"], fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=6, pady=3,
                   font=("Segoe UI", 12), cursor="hand2",
-                  command=self._reset_all
-                  ).pack(side="left", padx=(0, 3))
+                  command=self._open_file)
+        _bits_open_btn.pack(side="right")
+        add_tooltip(_bits_open_btn, "Open bits.txt in a text editor")
 
-        tk.Button(bar, text="📄",
+        _bits_reset_btn = tk.Button(bar, text="↺",
                   bg=C["btn"], fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=6, pady=3,
                   font=("Segoe UI", 12), cursor="hand2",
-                  command=self._open_file
-                  ).pack(side="left")
+                  command=self._reset_all)
+        _bits_reset_btn.pack(side="right", padx=(0, 3))
+        add_tooltip(_bits_reset_btn, "Clear all Done marks")
 
         # ── Scrollable list ───────────────────────────────────────
         self._scroll = ctk.CTkScrollableFrame(
@@ -1170,14 +1409,15 @@ class BitsBoardSection(ctk.CTkFrame):
         lbl.pack(anchor="w")
 
         # Delete button
-        tk.Button(row, text="✕",
+        _bit_del_btn = tk.Button(row, text="✕",
                   bg=C["elevated"] if done else C["surface"],
                   fg=C["text_dim"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=4,
                   font=("Segoe UI", 11), cursor="hand2",
-                  command=lambda idx=i: self._delete(idx)
-                  ).pack(side="right", padx=4)
+                  command=lambda idx=i: self._delete(idx))
+        _bit_del_btn.pack(side="right", padx=4)
+        add_tooltip(_bit_del_btn, "Delete this bit")
 
         self._rows.append({
             "frame": row, "done_var": done_var, "idx": i})
@@ -1200,7 +1440,8 @@ class BitsBoardSection(ctk.CTkFrame):
         # Scroll to bottom
         try:
             self._scroll._parent_canvas.yview_moveto(1.0)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_right_panel.py:_add_new: %s", e)
             pass
 
     def _toggle_done(self, idx: int, var: ctk.BooleanVar):
@@ -1239,7 +1480,8 @@ class BitsBoardSection(ctk.CTkFrame):
         self._write_txt()   # ensure file is current
         try:
             os.startfile(str(self._bits_path))
-        except Exception:
+        except Exception as e:
+            log.warning("ui_right_panel.py:_open_file: %s", e)
             from tkinter import messagebox
             messagebox.showinfo("Bits File",
                                 f"Saved to:\n{self._bits_path}")
@@ -1250,7 +1492,7 @@ class BitsBoardSection(ctk.CTkFrame):
         """Write all premises to bits.txt for safe keeping."""
         try:
             self._bits_path.parent.mkdir(parents=True, exist_ok=True)
-            lines = ["Broadcast Backpack — Bits Board",
+            lines = [f"{APP_NAME} — Bits Board",
                      f"Last updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                      "=" * 50, ""]
             for bit in self._bits():
@@ -1301,33 +1543,37 @@ class SnippetsSection(ctk.CTkFrame):
         for i, s in enumerate(self.cfg.config.get("snippets", [])):
             row = tk.Frame(self._scroll, bg=C["bg2"])
             row.pack(fill="x", pady=1)
-            tk.Button(row, text=s["label"], anchor="w",
+            _snip_btn = tk.Button(row, text=s["label"], anchor="w",
                       bg=C["btn"], fg=C["text"],
                       activebackground=C["btn_hover"],
                       relief="flat", bd=0, padx=8, pady=3,
                       font=("Segoe UI", 11), cursor="hand2",
-                      command=lambda t=s["text"]: self._copy(t)
-                      ).pack(side="left", fill="x", expand=True, padx=(0,2))
-            tk.Button(row, text="✏", width=3,
+                      command=lambda t=s["text"]: self._copy(t))
+            _snip_btn.pack(side="left", fill="x", expand=True, padx=(0,2))
+            add_tooltip(_snip_btn, "Click to copy to clipboard")
+            _snip_edit_btn = tk.Button(row, text="✏", width=3,
                       bg=C["btn"], fg=C["text_dim"],
                       activebackground=C["btn_hover"],
                       relief="flat", bd=0,
                       font=("Segoe UI", 11), cursor="hand2",
-                      command=lambda idx=i: self._edit(idx)
-                      ).pack(side="left", padx=1)
-            tk.Button(row, text="🗑", width=3,
+                      command=lambda idx=i: self._edit(idx))
+            _snip_edit_btn.pack(side="left", padx=1)
+            add_tooltip(_snip_edit_btn, "Edit this snippet")
+            _snip_del_btn = tk.Button(row, text="🗑", width=3,
                       bg=C["btn"], fg=C["text_dim"],
                       activebackground=C["btn_hover"],
                       relief="flat", bd=0,
                       font=("Segoe UI", 11), cursor="hand2",
-                      command=lambda idx=i: self._delete(idx)
-                      ).pack(side="left", padx=1)
+                      command=lambda idx=i: self._delete(idx))
+            _snip_del_btn.pack(side="left", padx=1)
+            add_tooltip(_snip_del_btn, "Delete this snippet")
 
     def _copy(self, text: str):
         try:
             import pyperclip
             pyperclip.copy(text)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_right_panel.py:_copy: %s", e)
             self.clipboard_clear()
             self.clipboard_append(text)
 
@@ -1512,10 +1758,12 @@ class _ChecklistEditDialog(ctk.CTkToplevel):
                          font=ctk.CTkFont("Segoe UI", 11))
         e.insert(0, text)
         e.pack(side="left", padx=4)
-        ctk.CTkButton(row, text="✕", width=26, height=26,
+        _cl_del_btn = ctk.CTkButton(row, text="✕", width=26, height=26,
                       fg_color=C["red_dim"],
                       font=ctk.CTkFont("Segoe UI", 11),
-                      command=lambda r=row: r.destroy()).pack(side="left")
+                      command=lambda r=row: r.destroy())
+        _cl_del_btn.pack(side="left")
+        add_tooltip(_cl_del_btn, "Remove this checklist item")
         self._entries.append(e)
 
     def _save(self):
@@ -1525,7 +1773,8 @@ class _ChecklistEditDialog(ctk.CTkToplevel):
                 val = e.get().strip()
                 if val:
                     items.append({"label": val, "done": False})
-            except Exception:
+            except Exception as e:
+                log.warning("ui_right_panel.py:_save: %s", e)
                 pass  # entry was destroyed via ✕ button
         self.cfg.config["checklist"] = items
         self.cfg.save()
@@ -1538,21 +1787,945 @@ class _ChecklistEditDialog(ctk.CTkToplevel):
 # RIGHT PANEL  — tabbed: ✅ Pre-Show | 📋 Show
 # ═══════════════════════════════════════════════════════════════
 
+class MixerSection(ctk.CTkFrame):
+    """4-channel mixer: MIC / BOARD / QUEUE / BCAST"""
+
+    STRIP_W = 72
+    VU_H    = 160
+    VU_W    = 18
+    BARS    = 20
+
+    def __init__(self, parent, cfg, audio, mic, app=None):
+        super().__init__(parent, fg_color=C["bg2"], corner_radius=0)
+        self.cfg   = cfg
+        self.audio = audio
+        self.mic   = mic
+        self.app   = app
+        self._mic_proc = getattr(app, "mic_processor", None) if app else None
+        self._strips = {}
+        self._build()
+        self._tick()
+
+    def _build(self):
+        import math as _math
+        self._math = _math
+
+        hdr = tk.Frame(self, bg=C["elevated"], height=22)
+        hdr.pack(fill="x")
+        hdr.pack_propagate(False)
+        tk.Label(hdr, text="🎚  MIXER", bg=C["elevated"],
+                 fg=C["text_dim"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     side="left", padx=8, pady=3)
+
+        learn_row = ctk.CTkFrame(self, fg_color="transparent")
+        learn_row.pack(fill="x", padx=8, pady=(6, 0))
+        on = bool(getattr(self.app, "midi_learn_mode", False)) if self.app else False
+        self.midi_learn_btn = ctk.CTkButton(
+            learn_row,
+            text="🎹 MIDI Learn: ON" if on else "🎹 MIDI Learn: OFF",
+            height=26, corner_radius=5,
+            fg_color=C["amber"] if on else C["btn"],
+            text_color=C["bg"] if on else C["text"],
+            hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=self._on_toggle_midi_learn)
+        self.midi_learn_btn.pack(fill="x")
+
+        strips_row = tk.Frame(self, bg=C["bg2"])
+        strips_row.pack(fill="both", expand=True, padx=8, pady=(6, 4))
+
+        self._make_strip(strips_row, "MIC",   "Mic")
+        self._make_strip(strips_row, "QUEUE", "Queue")
+        self._make_strip(strips_row, "BOARD", "Board")
+        self._make_strip(strips_row, "BCAST", "Broadcast")
+
+        dev_row = ctk.CTkFrame(self, fg_color="transparent")
+        dev_row.pack(fill="x", padx=8, pady=(0, 6))
+        ctk.CTkLabel(dev_row, text="Broadcast device:",
+                     font=ctk.CTkFont("Segoe UI", 10),
+                     text_color=C["text_dim"]).pack(side="left", padx=(0, 4))
+
+        devices = ["— select device —"]
+        try:
+            for _idx, name in self.audio.get_input_devices():
+                if name != "Default (System)" and name not in devices:
+                    devices.append(name)
+        except Exception as e:
+            log.warning("MixerSection bcast device list: %s", e)
+
+        NO_DEVICE = "— select device —"
+        saved = self.cfg.config.get("mixer_broadcast_device", "")
+        display = (saved if saved and saved not in
+                   ("Default (System)", "", NO_DEVICE)
+                   and saved in devices else NO_DEVICE)
+
+        self._bcast_dev_var = tk.StringVar(value=display)
+        ctk.CTkOptionMenu(
+            dev_row, values=devices,
+            variable=self._bcast_dev_var,
+            width=160, height=22,
+            font=ctk.CTkFont("Segoe UI", 10),
+            dropdown_font=ctk.CTkFont("Segoe UI", 10),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"],
+            dropdown_fg_color=C["surface"],
+            dropdown_hover_color=C["elevated"],
+            command=self._on_bcast_device_change
+        ).pack(side="left")
+
+        if display != NO_DEVICE:
+            try:
+                self.audio.start_broadcast_vu_monitor(display)
+            except Exception as e:
+                log.warning("MixerSection._build bcast: %s", e)
+
+        self._build_mic_processing_panel()
+
+    def _build_mic_processing_panel(self):
+        """Compressor presets, on/off, output device, and a live
+        gain-reduction meter for the real-time mic processing chain."""
+        panel = ctk.CTkFrame(self, fg_color=C["surface"], corner_radius=6)
+        panel.pack(fill="x", padx=8, pady=(0, 8))
+
+        hdr = tk.Frame(panel, bg=C["surface"])
+        hdr.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(hdr, text="🎙 MIC PROCESSING", bg=C["surface"],
+                 fg=C["text_dim"],
+                 font=("Segoe UI", 9, "bold")).pack(side="left")
+
+        mp_cfg  = self.cfg.config.get("mic_processing", {})
+        enabled = bool(mp_cfg.get("enabled", False))
+        self._proc_enabled_var = tk.BooleanVar(value=enabled)
+        ctk.CTkSwitch(hdr, text="On", variable=self._proc_enabled_var,
+                      width=36, font=ctk.CTkFont("Segoe UI", 9),
+                      command=self._on_toggle_processing
+                      ).pack(side="right")
+
+        # ── Preset buttons ──────────────────────────────────────────
+        preset_row = ctk.CTkFrame(panel, fg_color="transparent")
+        preset_row.pack(fill="x", padx=8, pady=(2, 4))
+        cur_preset = mp_cfg.get("preset", "broadcast")
+        self._preset_btns = {}
+        for key in ("gentle", "broadcast", "aggressive"):
+            b = ctk.CTkButton(
+                preset_row, text=key.capitalize(), width=74, height=24,
+                corner_radius=5,
+                fg_color=C["blue_mid"] if key == cur_preset else C["btn"],
+                text_color=(C["text_hi"] if key == cur_preset
+                           else C["text_dim"]),
+                hover_color=C["blue"],
+                font=ctk.CTkFont("Segoe UI", 10),
+                command=lambda k=key: self._on_preset_click(k))
+            b.pack(side="left", padx=(0, 4))
+            self._preset_btns[key] = b
+
+        self._custom_lbl = ctk.CTkLabel(
+            preset_row, text="(Custom)" if cur_preset == "custom" else "",
+            font=ctk.CTkFont("Segoe UI", 10, slant="italic"),
+            text_color=C["amber"])
+        self._custom_lbl.pack(side="left", padx=(4, 0))
+
+        ctk.CTkButton(
+            preset_row, text="⚙ Advanced...", width=90, height=24,
+            corner_radius=5, fg_color=C["btn"], hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 10),
+            command=self._open_advanced_mic_dialog
+        ).pack(side="right")
+
+        # ── Output device — now configured in Settings → Audio,
+        #    alongside the other 3 device roles, so it's not split
+        #    across two different tabs. This just shows where it's
+        #    currently pointed and links straight there.
+        dev_row2 = ctk.CTkFrame(panel, fg_color="transparent")
+        dev_row2.pack(fill="x", padx=8, pady=(0, 4))
+        saved_out = mp_cfg.get("output_device", "")
+        self._proc_out_status_lbl = ctk.CTkLabel(
+            dev_row2, text=f"Output: {saved_out or '(not set)'}",
+            font=ctk.CTkFont("Segoe UI", 9),
+            text_color=C["text_dim"] if saved_out else C["amber_hi"])
+        self._proc_out_status_lbl.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            dev_row2, text="⚙ Change in Settings → Audio",
+            width=170, height=20, corner_radius=4,
+            fg_color="transparent", hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 9),
+            command=lambda: self.app.open_settings(tab="Audio")
+                     if self.app else None
+        ).pack(side="left")
+
+        # ── Quick Test + A/B compare ────────────────────────────────
+        # Quick Test starts a TEMPORARY session straight to your normal
+        # speakers/headphones — no virtual cable, no Voicemeeter, no
+        # config changes at all — so you can dial in the gate/
+        # compressor by ear alone. A/B lets you flip between raw and
+        # processed while listening, so you actually hear what each
+        # setting does instead of guessing.
+        test_row = ctk.CTkFrame(panel, fg_color="transparent")
+        test_row.pack(fill="x", padx=8, pady=(2, 4))
+        self._quick_test_active = False
+        self._quick_test_btn = ctk.CTkButton(
+            test_row, text="🎧 Quick Test (my speakers)",
+            width=170, height=24, corner_radius=5,
+            fg_color=C["blue_mid"], hover_color=lighten(C["blue_mid"], 1.2),
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=self._toggle_quick_test)
+        self._quick_test_btn.pack(side="left", padx=(0, 8))
+
+        self._ab_var = tk.BooleanVar(value=False)
+        self._ab_switch = ctk.CTkSwitch(
+            test_row, text="Hear RAW (unprocessed)",
+            variable=self._ab_var, command=self._on_ab_toggle,
+            font=ctk.CTkFont("Segoe UI", 9), state="disabled")
+        self._ab_switch.pack(side="left")
+
+        # ── Gain-reduction meter ─────────────────────────────────────
+        gr_row = ctk.CTkFrame(panel, fg_color="transparent")
+        gr_row.pack(fill="x", padx=8, pady=(2, 6))
+        tk.Label(gr_row, text="GR", bg=C["surface"], fg=C["text_dim"],
+                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 4))
+        self._gr_canvas = tk.Canvas(gr_row, width=150, height=12,
+                                    bg=C["bg"], highlightthickness=0)
+        self._gr_canvas.pack(side="left", fill="x", expand=True)
+        self._gr_bar = self._gr_canvas.create_rectangle(
+            0, 0, 0, 12, fill=C["amber_hi"], outline="")
+        self._gr_lbl = tk.Label(gr_row, text="0.0 dB", bg=C["surface"],
+                                fg=C["text_dim"], font=("Courier New", 9),
+                                width=7, anchor="e")
+        self._gr_lbl.pack(side="left", padx=(4, 0))
+
+        self._proc_status_lbl = tk.Label(
+            panel, text="", bg=C["surface"], fg=C["text_dim"],
+            font=("Segoe UI", 8), anchor="w", justify="left",
+            wraplength=260)
+        self._proc_status_lbl.pack(fill="x", padx=8, pady=(0, 6))
+        self._refresh_proc_status()
+
+    def _on_toggle_midi_learn(self):
+        if self.app is None or not hasattr(self.app, "toggle_midi_learn_mode"):
+            return
+        self.app.toggle_midi_learn_mode()
+        self.set_midi_learn_indicator(getattr(self.app, "midi_learn_mode", False))
+
+    def set_midi_learn_indicator(self, on: bool):
+        try:
+            self.midi_learn_btn.configure(
+                text="🎹 MIDI Learn: ON" if on else "🎹 MIDI Learn: OFF",
+                fg_color=C["amber"] if on else C["btn"],
+                text_color=C["bg"] if on else C["text"])
+        except Exception as e:
+            log.warning("ui_right_panel.py:set_midi_learn_indicator: %s", e)
+
+    def _toggle_quick_test(self):
+        if self._mic_proc is None:
+            return
+        if not self._quick_test_active:
+            # Safety: if processing is already running, it might be
+            # feeding a live broadcast right now — starting Quick Test
+            # would redirect it to speakers, silencing wherever it's
+            # currently going. Confirm first instead of doing that
+            # silently.
+            if self._mic_proc.is_running:
+                is_live = bool(self.app and getattr(self.app, "_live", False))
+                proceed = messagebox.askyesno(
+                    "Quick Test",
+                    ("You're currently LIVE, and " if is_live else "") +
+                    "Mic processing is already running. Quick Test will "
+                    "temporarily redirect it to your speakers, silencing "
+                    "it from wherever it's currently going, until you "
+                    "stop the test. Continue?")
+                if not proceed:
+                    return
+            self._pre_test_enabled = self.cfg.config.get(
+                "mic_processing", {}).get("enabled", False)
+            input_dev = self.cfg.config.get(
+                "mic_input_device", "Default (System)")
+            default_out = self._mic_proc.get_default_output_name()
+            if not default_out:
+                _notify(self, "Couldn't find your default speakers/"
+                              "headphones.", "error")
+                return
+            ok = self._mic_proc.start(input_dev, default_out)
+            if not ok:
+                _notify(self, f"Quick Test failed: "
+                              f"{self._mic_proc.last_error}", "error")
+                return
+            self._quick_test_active = True
+            self._quick_test_btn.configure(text="⏹ Stop Quick Test",
+                                           fg_color=C["red_dim"])
+            self._ab_switch.configure(state="normal")
+            self._ab_var.set(False)
+            self._mic_proc.set_bypass(False)
+        else:
+            self._mic_proc.stop()
+            self._quick_test_active = False
+            self._quick_test_btn.configure(
+                text="🎧 Quick Test (my speakers)", fg_color=C["blue_mid"])
+            self._ab_switch.configure(state="disabled")
+            self._ab_var.set(False)
+            # Restore whatever was actually configured to run, if
+            # anything — Quick Test shouldn't leave real processing off
+            # just because you tried the test.
+            if getattr(self, "_pre_test_enabled", False) and self.app is not None:
+                self.app.set_mic_processing_enabled(True)
+        self._refresh_proc_status()
+
+    def _on_ab_toggle(self):
+        if self._mic_proc is not None:
+            self._mic_proc.set_bypass(bool(self._ab_var.get()))
+
+    def _on_toggle_processing(self):
+        enabled = bool(self._proc_enabled_var.get())
+        if self.app is not None:
+            self.app.set_mic_processing_enabled(enabled)
+        else:
+            mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+            mp_cfg["enabled"] = enabled
+            self.cfg.save()
+        self._refresh_proc_status()
+
+    def _open_advanced_mic_dialog(self):
+        if self._mic_proc is None:
+            _notify(self, "Mic processing engine not available.", "error")
+            return
+        mp = self._mic_proc
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Advanced Mic Processing")
+        dlg.geometry("440x640")
+        dlg.minsize(400, 320)
+        dlg.resizable(True, True)
+        dlg.transient(self.winfo_toplevel())
+        dlg.configure(fg_color=C["bg"])
+        dlg.grab_set()
+
+        # Reserve the footer first — same fix as the Settings window
+        # and Button Configuration dialog needed earlier: a tall
+        # scrollable body packed first can squeeze the button row to
+        # nothing in a fixed-size window.
+        footer = ctk.CTkFrame(dlg, fg_color="transparent")
+        footer.pack(side="bottom", fill="x", pady=(6, 10))
+
+        body = ctk.CTkScrollableFrame(dlg, fg_color="transparent")
+        body.pack(side="top", fill="both", expand=True, padx=4, pady=(4, 0))
+
+        ctk.CTkLabel(body, text="🎛  Advanced Mic Processing",
+                    font=ctk.CTkFont("Segoe UI", 13, "bold"),
+                    text_color=C["amber"]).pack(pady=(10, 2))
+        ctk.CTkLabel(
+            body, text="Full manual control over each stage. Moving any "
+                       "slider switches to Custom automatically, starting "
+                       "from whatever preset was active.",
+            font=ctk.CTkFont("Segoe UI", 10), text_color=C["text_dim"],
+            wraplength=380, justify="center").pack(pady=(0, 8))
+
+        # Preset row (same buttons/behavior as the Mixer tab, mirrored
+        # here for convenience)
+        preset_row = ctk.CTkFrame(body, fg_color="transparent")
+        preset_row.pack(pady=(0, 10))
+        dlg_preset_btns = {}
+
+        def _dlg_preset_click(key):
+            self._on_preset_click(key)
+            _refresh_all_sliders()
+
+        for key in ("gentle", "broadcast", "aggressive"):
+            b = ctk.CTkButton(
+                preset_row, text=key.capitalize(), width=90, height=26,
+                corner_radius=5,
+                fg_color=C["blue_mid"] if key == mp.get_preset() else C["btn"],
+                text_color=(C["text_hi"] if key == mp.get_preset()
+                           else C["text_dim"]),
+                hover_color=C["blue"], font=ctk.CTkFont("Segoe UI", 10),
+                command=lambda k=key: _dlg_preset_click(k))
+            b.pack(side="left", padx=3)
+            dlg_preset_btns[key] = b
+
+        slider_vars = {}
+
+        def _make_param_row(parent, key, label, lo, hi, unit):
+            row = ctk.CTkFrame(parent, fg_color="transparent")
+            row.pack(fill="x", padx=16, pady=3)
+            ctk.CTkLabel(row, text=label, width=80,
+                        font=ctk.CTkFont("Segoe UI", 10),
+                        text_color=C["text_dim"], anchor="w").pack(side="left")
+            val_lbl = ctk.CTkLabel(
+                row, text="", width=70, font=ctk.CTkFont("Courier New", 10),
+                text_color=C["text_hi"])
+            slider = ctk.CTkSlider(
+                row, from_=lo, to=hi,
+                command=lambda v, k=key, vl=val_lbl, u=unit:
+                    _on_slide(k, v, vl, u))
+            slider.pack(side="left", fill="x", expand=True, padx=6)
+            val_lbl.pack(side="left")
+            slider_vars[key] = (slider, val_lbl, unit)
+
+        def _fmt(v, unit):
+            if unit == "x":
+                return f"{v:.1f}x"
+            if unit == "dB":
+                return f"{v:+.1f}dB"
+            return f"{v:.1f}{unit}"
+
+        def _on_slide(key, v, val_lbl, unit):
+            val_lbl.configure(text=_fmt(v, unit))
+            mp.set_param(key, v)
+            if mp.get_preset() == "custom":
+                for k, b in dlg_preset_btns.items():
+                    b.configure(fg_color=C["btn"], text_color=C["text_dim"])
+                if hasattr(self, "_preset_btns"):
+                    for k, b in self._preset_btns.items():
+                        b.configure(fg_color=C["btn"], text_color=C["text_dim"])
+                if hasattr(self, "_custom_lbl"):
+                    self._custom_lbl.configure(text="(Custom)")
+
+        def _refresh_all_sliders():
+            for key, (slider, val_lbl, unit) in slider_vars.items():
+                v = mp.get_param(key)
+                slider.set(v)
+                val_lbl.configure(text=_fmt(v, unit))
+            for k, b in dlg_preset_btns.items():
+                active = (k == mp.get_preset())
+                b.configure(fg_color=C["blue_mid"] if active else C["btn"],
+                           text_color=C["text_hi"] if active else C["text_dim"])
+
+        sections = {}
+        for key, label, lo, hi, unit, section in mp.PARAM_SPECS:
+            if section not in sections:
+                ctk.CTkLabel(
+                    body, text=section, font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                    text_color=C["green"]).pack(anchor="w", padx=12, pady=(10, 2))
+                sections[section] = True
+            _make_param_row(body, key, label, lo, hi, unit)
+
+        _refresh_all_sliders()
+
+        def _close():
+            mp.save_custom_params()
+            dlg.destroy()
+
+        ctk.CTkButton(
+            footer, text="Done", width=100, height=28,
+            fg_color=C["green"], hover_color=lighten(C["green"], 1.15),
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            command=_close).pack()
+
+        dlg.protocol("WM_DELETE_WINDOW", _close)
+        dlg.focus_set()
+
+    def _on_preset_click(self, key):
+        mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+        mp_cfg["preset"] = key
+        self.cfg.save()
+        for k, b in self._preset_btns.items():
+            b.configure(
+                fg_color=C["blue_mid"] if k == key else C["btn"],
+                text_color=C["text_hi"] if k == key else C["text_dim"])
+        if hasattr(self, "_custom_lbl"):
+            self._custom_lbl.configure(text="")
+        if self._mic_proc is not None:
+            self._mic_proc.set_preset(key)
+
+    def _on_proc_output_change(self, choice):
+        NO_DEV = "— select device —"
+        mp_cfg = self.cfg.config.setdefault("mic_processing", {})
+        mp_cfg["output_device"] = "" if choice == NO_DEV else choice
+        self.cfg.save()
+        # If processing is already running, restart it with the new
+        # output device rather than leaving it pointed at the old one.
+        if (self.app is not None and self._mic_proc is not None
+                and self._mic_proc.is_running):
+            self.app.set_mic_processing_enabled(True)
+        self._refresh_proc_status()
+
+    def _refresh_proc_status(self):
+        mp = self._mic_proc
+        if hasattr(self, "_proc_out_status_lbl"):
+            saved_out = self.cfg.config.get("mic_processing", {}).get(
+                "output_device", "")
+            self._proc_out_status_lbl.configure(
+                text=f"Output: {saved_out or '(not set)'}",
+                text_color=C["text_dim"] if saved_out else C["amber_hi"])
+        if not hasattr(self, "_proc_status_lbl"):
+            return
+        if mp is None:
+            self._proc_status_lbl.configure(
+                text="Mic processing engine not available.")
+            return
+        if getattr(self, "_quick_test_active", False) and mp.is_running:
+            self._proc_status_lbl.configure(
+                text="🎧 Quick Test running — feeding your speakers.")
+        elif not self.cfg.config.get("mic_processing", {}).get("enabled", False):
+            self._proc_status_lbl.configure(
+                text="Off — raw mic signal is unaffected.")
+        elif mp.is_running:
+            self._proc_status_lbl.configure(
+                text="Running — feeding the selected output device.")
+        elif mp.last_error:
+            self._proc_status_lbl.configure(text=f"⚠ {mp.last_error}")
+        else:
+            self._proc_status_lbl.configure(text="Starting…")
+
+    def _make_strip(self, parent, key, label):
+        col = tk.Frame(parent, bg=C["bg2"])
+        col.pack(side="left", fill="y", padx=(0, 6))
+        tk.Label(col, text=label, bg=C["bg2"], fg=C["text_dim"],
+                 font=("Segoe UI", 8, "bold"),
+                 wraplength=self.STRIP_W).pack(anchor="center")
+        canvas = tk.Canvas(col, width=self.VU_W, height=self.VU_H,
+                           bg=C["bg"], highlightthickness=0)
+        canvas.pack(pady=(2, 4))
+        bh = self.VU_H // self.BARS - 1
+        colours = ([C["red"]] * 2 + [C["amber_hi"]] * 3
+                   + [C["green"]] * (self.BARS - 5))
+        rects = []
+        for i in range(self.BARS):
+            y0 = i * (bh + 1)
+            r  = canvas.create_rectangle(1, y0, self.VU_W-1, y0+bh,
+                                         fill=C["surface"], outline="")
+            rects.append((r, colours[i]))
+        peak_rect = canvas.create_rectangle(0, 0, 0, 0,
+                                            fill=C["amber_hi"], outline="")
+        db_lbl = tk.Label(col, text="–∞", bg=C["bg2"], fg=C["text_dim"],
+                          font=("Courier New", 9), width=6, anchor="center")
+        db_lbl.pack()
+        self._strips[key] = {
+            "canvas": canvas, "rects": rects,
+            "peak_rect": peak_rect, "db_lbl": db_lbl,
+            "peak": 0, "ptimer": 0, "level": 0.0,
+        }
+        self._make_controls(col, key)
+
+    SLIDER_LEN = 90   # vertical slider length (was width when horizontal)
+    SLIDER_W   = 16   # vertical slider thickness
+
+    def _make_controls(self, parent, key):
+        S9 = ("Segoe UI", 9)
+        if key == "MIC":
+            tk.Label(parent, text="GAIN", bg=C["bg2"],
+                     fg=C["text_dim"], font=S9).pack()
+            var = ctk.DoubleVar(value=self.mic.get_gain())
+            lbl = tk.Label(parent, text=f"{self.mic.get_gain()*100:.0f}%",
+                           bg=C["bg2"], fg=C["text_dim"], font=S9,
+                           width=5, anchor="center")
+            lbl.pack()
+            # Kept in sync with external changes (e.g. a MIDI fader
+            # mapped to Mic Gain) via the periodic check in _tick().
+            self._gain_var = var
+            self._gain_lbl = lbl
+            ctk.CTkSlider(parent, from_=0.0, to=1.0, variable=var,
+                          orientation="vertical",
+                          width=self.SLIDER_W, height=self.SLIDER_LEN,
+                          command=lambda v: (self.mic.set_gain(float(v)),
+                                            lbl.configure(
+                                                text=f"{float(v)*100:.0f}%"))
+                          ).pack(pady=(2, 4))
+        elif key == "BOARD":
+            tk.Label(parent, text="VOL", bg=C["bg2"],
+                     fg=C["text_dim"], font=S9).pack()
+            cur = float(self.cfg.config.get("board_volume", 1.0))
+            var = ctk.DoubleVar(value=cur)
+            lbl = tk.Label(parent, text=f"{int(cur*100)}%",
+                           bg=C["bg2"], fg=C["text_dim"], font=S9,
+                           width=5, anchor="center")
+            lbl.pack()
+            # Kept in sync with the quick fade-toggle button on the
+            # Soundboard tab (which also drives board_volume) via the
+            # periodic check in _tick().
+            self._board_vol_var = var
+            self._board_vol_lbl = lbl
+            ctk.CTkSlider(parent, from_=0.0, to=1.0, variable=var,
+                          orientation="vertical",
+                          width=self.SLIDER_W, height=self.SLIDER_LEN,
+                          command=lambda v: self._set_board_volume(
+                              float(v), lbl)).pack(pady=(2, 4))
+        elif key == "QUEUE":
+            tk.Label(parent, text="VOL", bg=C["bg2"],
+                     fg=C["text_dim"], font=S9).pack()
+            cur = float(self.cfg.config.get("queue_volume", 1.0))
+            var = ctk.DoubleVar(value=cur)
+            lbl = tk.Label(parent, text=f"{int(cur*100)}%",
+                           bg=C["bg2"], fg=C["text_dim"], font=S9,
+                           width=5, anchor="center")
+            lbl.pack()
+            # Kept in sync with external changes (e.g. a MIDI fader
+            # mapped to Queue Volume) via the periodic check in _tick().
+            self._queue_vol_var = var
+            self._queue_vol_lbl = lbl
+            ctk.CTkSlider(parent, from_=0.0, to=1.0, variable=var,
+                          orientation="vertical",
+                          width=self.SLIDER_W, height=self.SLIDER_LEN,
+                          command=lambda v: self._set_queue_vol(
+                              float(v), lbl)).pack(pady=(2, 4))
+        elif key == "BCAST":
+            tk.Label(parent, text="READ\nONLY", bg=C["bg2"],
+                     fg=C["text_dim"], font=S9, justify="center").pack()
+
+    def _debounced_cfg_save(self):
+        """Coalesce rapid config writes (e.g. slider drags) into a single
+        disk save ~400ms after the last change, instead of a synchronous
+        JSON dump on every mouse-move tick."""
+        existing = getattr(self, "_cfg_save_after_id", None)
+        if existing is not None:
+            try:
+                self.after_cancel(existing)
+            except Exception:
+                pass
+        self._cfg_save_after_id = self.after(400, self.cfg.save)
+
+    def _set_board_volume(self, v, lbl):
+        try:
+            self.audio.set_board_volume(v)
+            self.cfg.config["board_volume"] = v
+            self._debounced_cfg_save()
+            lbl.configure(text=f"{int(v*100)}%")
+        except Exception as e:
+            log.warning("MixerSection._set_board_volume: %s", e)
+
+    def _set_queue_vol(self, v, lbl):
+        try:
+            self.audio.set_queue_volume(v)
+            self.cfg.config["queue_volume"] = v
+            self._debounced_cfg_save()
+            lbl.configure(text=f"{int(v*100)}%")
+        except Exception as e:
+            log.warning("MixerSection._set_queue_vol: %s", e)
+
+    def _on_bcast_device_change(self, choice):
+        NO_DEVICE = "— select device —"
+        try:
+            if choice != NO_DEVICE:
+                self.cfg.config["mixer_broadcast_device"] = choice
+                self.cfg.save()
+                self.audio.start_broadcast_vu_monitor(choice)
+            else:
+                self.audio._stop_broadcast_vu_monitor()
+        except Exception as e:
+            log.warning("MixerSection._on_bcast_device_change: %s", e)
+
+    def _get_level(self, key):
+        try:
+            if key == "MIC":   return self.mic.get_level()
+            if key == "BOARD": return self.audio.get_soundboard_vu_level()
+            if key == "QUEUE": return self.audio.get_queue_vu_level()
+            if key == "BCAST": return self.audio.get_broadcast_vu_level()
+        except Exception as e:
+            log.warning("MixerSection._get_level %s: %s", key, e)
+        return 0.0
+
+    def _tick(self):
+        PEAK_HOLD = 8
+        bh = self.VU_H // self.BARS - 1
+        for key, s in self._strips.items():
+            try:
+                target = self._get_level(key)
+                if target > s["level"]:
+                    s["level"] = s["level"] * 0.05 + target * 0.95
+                else:
+                    s["level"] = max(0.0, s["level"] - 0.12)
+                active = int(s["level"] * self.BARS)
+                canvas = s["canvas"]
+                for i, (r, col) in enumerate(s["rects"]):
+                    canvas.itemconfig(
+                        r, fill=col if (self.BARS - i) <= active
+                        else C["surface"])
+                if active >= s["peak"]:
+                    s["peak"]   = active
+                    s["ptimer"] = PEAK_HOLD
+                else:
+                    s["ptimer"] = max(0, s["ptimer"] - 1)
+                    if s["ptimer"] == 0:
+                        s["peak"] = max(0, s["peak"] - 1)
+                if s["peak"] > 0:
+                    row = self.BARS - s["peak"]
+                    py  = row * (bh + 1)
+                    canvas.coords(s["peak_rect"], 1, py, self.VU_W-1, py+bh)
+                    canvas.itemconfig(
+                        s["peak_rect"],
+                        fill=C["red"] if s["peak"] >= self.BARS-1
+                        else C["amber_hi"])
+                else:
+                    canvas.coords(s["peak_rect"], 0, 0, 0, 0)
+                lvl = s["level"]
+                db_str = ("–∞" if lvl < 0.001 else
+                          f"{20*self._math.log10(max(lvl,1e-6)):+.1f}")
+                s["db_lbl"].configure(text=db_str)
+            except Exception as e:
+                log.warning("MixerSection._tick %s: %s", key, e)
+
+        # Keep the BOARD/VOL fader in sync with board_volume even when
+        # it's changed elsewhere (the quick fade-toggle button on the
+        # Soundboard tab also drives this same value).
+        try:
+            if hasattr(self, "_board_vol_var"):
+                cfg_vol = float(self.cfg.config.get("board_volume", 1.0))
+                if abs(self._board_vol_var.get() - cfg_vol) > 0.005:
+                    self._board_vol_var.set(cfg_vol)
+                    self._board_vol_lbl.configure(text=f"{int(cfg_vol*100)}%")
+        except Exception as e:
+            log.warning("MixerSection._tick board_vol sync: %s", e)
+
+        # Same idea for GAIN (e.g. a MIDI fader mapped to Mic Gain).
+        try:
+            if hasattr(self, "_gain_var"):
+                cur_gain = float(self.mic.get_gain())
+                if abs(self._gain_var.get() - cur_gain) > 0.005:
+                    self._gain_var.set(cur_gain)
+                    self._gain_lbl.configure(text=f"{cur_gain*100:.0f}%")
+        except Exception as e:
+            log.warning("MixerSection._tick gain sync: %s", e)
+
+        # Same idea for QUEUE VOL (e.g. a MIDI fader mapped to it).
+        try:
+            if hasattr(self, "_queue_vol_var"):
+                cfg_qvol = float(self.cfg.config.get("queue_volume", 1.0))
+                if abs(self._queue_vol_var.get() - cfg_qvol) > 0.005:
+                    self._queue_vol_var.set(cfg_qvol)
+                    self._queue_vol_lbl.configure(text=f"{int(cfg_qvol*100)}%")
+        except Exception as e:
+            log.warning("MixerSection._tick queue_vol sync: %s", e)
+
+        # Mic processing gain-reduction meter
+        try:
+            if self._mic_proc is not None and hasattr(self, "_gr_canvas"):
+                gr = self._mic_proc.get_gain_reduction_db()
+                gr = max(0.0, min(18.0, gr))
+                cw = max(1, self._gr_canvas.winfo_width())
+                w  = int(cw * (gr / 18.0))
+                self._gr_canvas.coords(self._gr_bar, 0, 0, w, 12)
+                self._gr_lbl.configure(text=f"-{gr:4.1f} dB")
+                # Status label wasn't otherwise refreshed after the
+                # initial build — e.g. autostart finishing 2s after
+                # launch never updated a "Starting…" label to
+                # "Running" until you manually toggled it. Refresh
+                # roughly every 400ms (every 10th tick) instead.
+                self._proc_tick_count = getattr(self, "_proc_tick_count", 0) + 1
+                if self._proc_tick_count % 10 == 0:
+                    self._refresh_proc_status()
+                # Catch a stream that stopped/errored after being
+                # enabled (e.g. device unplugged mid-show).
+                if (self.cfg.config.get("mic_processing", {}).get("enabled")
+                        and not self._mic_proc.is_running
+                        and self._mic_proc.last_error):
+                    self._proc_status_lbl.configure(
+                        text=f"⚠ {self._mic_proc.last_error}")
+        except Exception as e:
+            log.warning("MixerSection._tick mic proc: %s", e)
+
+        if self.winfo_exists():
+            self.after(40, self._tick)
+
+
+class BitsTabSection(ctk.CTkFrame):
+    """Bits Board + Countdown + Stopwatch"""
+
+    def __init__(self, parent, cfg, app):
+        super().__init__(parent, fg_color=C["bg2"], corner_radius=0)
+        self.cfg = cfg
+        self.app = app
+        self._build()
+
+    def _build(self):
+        self.bits_board = BitsBoardSection(self, self.cfg)
+        self.bits_board.pack(fill="x")
+
+        tk.Frame(self, bg=C["border"], height=1).pack(fill="x", pady=(4, 0))
+
+        hdr = tk.Frame(self, bg=C["elevated"], height=22)
+        hdr.pack(fill="x")
+        hdr.pack_propagate(False)
+        tk.Label(hdr, text="⏱  Timers", bg=C["elevated"],
+                 fg=C["text_dim"],
+                 font=("Segoe UI", 9, "bold")).pack(
+                     side="left", padx=8, pady=3)
+
+        timers_f = ctk.CTkFrame(self, fg_color="transparent")
+        timers_f.pack(fill="x", padx=8, pady=6)
+
+        S9   = ctk.CTkFont("Segoe UI", 9)
+        CBTN = dict(height=22, corner_radius=4,
+                    font=ctk.CTkFont("Segoe UI", 9))
+
+        # COUNTDOWN
+        cd_col = ctk.CTkFrame(timers_f, fg_color=C["surface"],
+                              corner_radius=6)
+        cd_col.pack(side="left", fill="both", expand=True, padx=(0, 4))
+        ctk.CTkLabel(cd_col, text="COUNTDOWN", font=S9,
+                     text_color=C["text_dim"]).pack(pady=(6, 0))
+        self.cd_lbl = ctk.CTkLabel(
+            cd_col, text="00:00",
+            font=ctk.CTkFont("Courier New", 18, "bold"),
+            text_color=C["text"])
+        self.cd_lbl.pack()
+        cd_er = ctk.CTkFrame(cd_col, fg_color="transparent")
+        cd_er.pack(pady=(2, 0))
+        self.cd_entry = ctk.CTkEntry(
+            cd_er, width=52, height=22,
+            placeholder_text="MM:SS",
+            font=ctk.CTkFont("Segoe UI", 10))
+        self.cd_entry.pack(side="left", padx=(0, 2))
+        cd_br = ctk.CTkFrame(cd_col, fg_color="transparent")
+        cd_br.pack(pady=(2, 6))
+        _cd_start = ctk.CTkButton(cd_br, text="▶", width=28, fg_color=C["green"],
+                      command=self.app.start_countdown,
+                      **CBTN)
+        _cd_start.pack(side="left", padx=1)
+        add_tooltip(_cd_start, "Start countdown (uses the MM:SS field)")
+        _cd_stop = ctk.CTkButton(cd_br, text="⏹", width=28, fg_color=C["btn"],
+                      command=self.app.stop_countdown,
+                      **CBTN)
+        _cd_stop.pack(side="left", padx=1)
+        add_tooltip(_cd_stop, "Stop and reset countdown")
+        _cd_5m = ctk.CTkButton(cd_br, text="5m", width=28, fg_color=C["btn"],
+                      command=lambda: self.app.quick_countdown(5),
+                      **CBTN)
+        _cd_5m.pack(side="left", padx=1)
+        add_tooltip(_cd_5m, "Quick-start a 5 minute countdown")
+        _cd_10m = ctk.CTkButton(cd_br, text="10m", width=32, fg_color=C["btn"],
+                      command=lambda: self.app.quick_countdown(10),
+                      **CBTN)
+        _cd_10m.pack(side="left", padx=1)
+        add_tooltip(_cd_10m, "Quick-start a 10 minute countdown")
+
+        # STOPWATCH
+        sw_col = ctk.CTkFrame(timers_f, fg_color=C["surface"],
+                              corner_radius=6)
+        sw_col.pack(side="left", fill="both", expand=True, padx=(4, 0))
+        ctk.CTkLabel(sw_col, text="STOPWATCH", font=S9,
+                     text_color=C["text_dim"]).pack(pady=(6, 0))
+        self.sw_lbl = ctk.CTkLabel(
+            sw_col, text="00:00",
+            font=ctk.CTkFont("Courier New", 18, "bold"),
+            text_color=C["text"])
+        self.sw_lbl.pack()
+        sw_br = ctk.CTkFrame(sw_col, fg_color="transparent")
+        sw_br.pack(pady=(6, 6))
+        _sw_start = ctk.CTkButton(sw_br, text="▶", width=28, fg_color=C["green"],
+                      command=self.app.start_stopwatch,
+                      **CBTN)
+        _sw_start.pack(side="left", padx=1)
+        add_tooltip(_sw_start, "Start stopwatch")
+        _sw_pause = ctk.CTkButton(sw_br, text="⏸", width=28, fg_color=C["btn"],
+                      command=self.app.pause_stopwatch,
+                      **CBTN)
+        _sw_pause.pack(side="left", padx=1)
+        add_tooltip(_sw_pause, "Pause stopwatch")
+        _sw_reset = ctk.CTkButton(sw_br, text="⏹", width=28, fg_color=C["btn"],
+                      command=self.app.reset_stopwatch,
+                      **CBTN)
+        _sw_reset.pack(side="left", padx=1)
+        add_tooltip(_sw_reset, "Reset stopwatch to 00:00")
+        _sw_lap = ctk.CTkButton(sw_br, text="📌", width=28, fg_color=C["amber"],
+                      command=self.app.lap_stopwatch,
+                      **CBTN)
+        _sw_lap.pack(side="left", padx=1)
+        add_tooltip(_sw_lap, "Log a lap timestamp")
+
+
+class ChatTabSection(ctk.CTkFrame):
+    """Docks the live Prankcast chat into this tab using the same
+    pywebview subprocess approach as the pinned chat window, but
+    grafted into this frame via chat_dock.ChatDock (Windows only)
+    instead of floating as its own window.
+
+    Activation is lazy — the subprocess only spawns the first time
+    this tab is actually selected, so opening the app doesn't pay the
+    pywebview startup cost if this tab is never opened."""
+
+    def __init__(self, parent, cfg, app=None):
+        super().__init__(parent, fg_color=C["bg2"])
+        self.cfg = cfg
+        self.app = app
+        self._dock = None
+        self._started = False
+        self._host = None
+        self._loading_lbl = None
+        self._build()
+
+    def _build(self):
+        username = self.cfg.config.get("prankcast_username", "icecat")
+        self._url = f"https://prankcast.com/{username}/chat"
+
+        if not chat_dock.dependencies_ok():
+            self._show_fallback(
+                "Docked chat is Windows-only.\n\n"
+                "Use the 📺 Chat button in the Show tab for the "
+                "pinned window instead.")
+            return
+
+        from prankcast_chat import dependencies_ok as _pywebview_ok
+        if not _pywebview_ok():
+            self._show_fallback(
+                "Docked chat needs the 'pywebview' package.\n\n"
+                "Run:  pip install pywebview\n\n"
+                "then restart the app.")
+            return
+
+        # Host frame the chat window gets reparented into
+        self._host = tk.Frame(self, bg="black")
+        self._host.pack(fill="both", expand=True)
+
+        self._loading_lbl = ctk.CTkLabel(
+            self._host, text="Loading chat…",
+            text_color=C["text_dim"], font=ctk.CTkFont("Segoe UI", 11))
+        self._loading_lbl.place(relx=0.5, rely=0.5, anchor="center")
+
+    def _show_fallback(self, msg):
+        ctk.CTkLabel(self, text=msg, text_color=C["text_dim"],
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     justify="left", wraplength=280
+                     ).pack(padx=16, pady=16, anchor="w")
+
+    def activate(self):
+        """Called the first time the Chat tab is actually selected."""
+        if self._started or self.app is None or self._host is None:
+            return
+        self._started = True
+        try:
+            self.app.chat_window_docked.open(self._url)
+        except Exception as e:
+            log.warning("ui_right_panel.py:ChatTabSection.activate: %s", e)
+            return
+        self._dock = chat_dock.ChatDock(self._host, DOCK_WINDOW_TITLE)
+        self._dock.start_docking()
+        # The docked window draws on top of the loading label once
+        # grafted in; just hide the label after a reasonable delay
+        # rather than trying to detect the exact dock moment.
+        self.after(3000, self._hide_loading_label)
+
+    def _hide_loading_label(self):
+        try:
+            if self._loading_lbl is not None and self._loading_lbl.winfo_exists():
+                self._loading_lbl.place_forget()
+        except Exception:
+            pass
+
+    def set_visible(self, visible: bool):
+        if self._dock is not None:
+            self._dock.set_visible(visible)
+
+
 class RightPanel(ctk.CTkFrame):
     """
-    Fixed-width right column with two tabs:
+    Fixed-width right column with five tabs:
       ✅ Pre-Show  — checklist
-      📋 Show      — Tools + Bits Board + Session Log
+      📋 Show      — Tools + Session Log
+      📌 Bits      — Bits Board + Countdown + Stopwatch
+      🎚 Mixer     — 4-channel VU + controls
+      💬 Chat      — docked live Prankcast chat
     """
 
     WIDTH = 340
 
     def __init__(self, parent, cfg, audio,
+                 mic=None, app=None,
                  get_elapsed=None, get_is_live=None):
         super().__init__(parent, fg_color=C["bg2"],
                          corner_radius=0, width=self.WIDTH)
         self.cfg         = cfg
         self.audio       = audio
+        self.mic         = mic
+        self.app         = app
         self.get_elapsed = get_elapsed or (lambda: "")
         self.get_is_live = get_is_live or (lambda: False)
         self.pack_propagate(False)
@@ -1569,42 +2742,75 @@ class RightPanel(ctk.CTkFrame):
             segmented_button_unselected_hover_color=C["elevated"],
             text_color=C["text_dim"],
             text_color_disabled=C["text_dim"],
-            corner_radius=0)
+            corner_radius=0,
+            command=self._on_tab_change)
         tabs.pack(fill="both", expand=True)
+        self._tabs = tabs
 
         tabs.add("✅ Pre-Show")
         tabs.add("📋 Show")
+        tabs.add("📌 Bits")
+        tabs.add("🎚 Mixer")
+        tabs.add("💬 Chat")
 
-        # ── Pre-Show tab ─────────────────────────────────────────
+        # ── Pre-Show ──────────────────────────────────────────────
         pre_tab = tabs.tab("✅ Pre-Show")
         self.checklist = PreShowChecklistSection(pre_tab, self.cfg)
         self.checklist.pack(fill="both", expand=True)
 
-        # ── Show tab ──────────────────────────────────────────────
+        # ── Show — Tools + Session Log ────────────────────────────
         show_tab = tabs.tab("📋 Show")
-
         self.tools = ToolsSection(show_tab, self.cfg)
         self.tools.pack(fill="x")
-
         tk.Frame(show_tab, bg=C["border"], height=1).pack(fill="x")
-
-        self.bits_board = BitsBoardSection(show_tab, self.cfg)
-        self.bits_board.pack(fill="x")
-
-        tk.Frame(show_tab, bg=C["border"], height=1).pack(fill="x")
-
         self.session_log = SessionLogSection(
             show_tab, self.cfg,
             get_elapsed=self.get_elapsed,
             get_is_live=self.get_is_live)
         self.session_log.pack(fill="both", expand=True)
 
+        # ── Bits — Bits Board + Timers ────────────────────────────
+        bits_tab = tabs.tab("📌 Bits")
+        if self.app is not None:
+            self.bits_section = BitsTabSection(bits_tab, self.cfg, self.app)
+            self.bits_section.pack(fill="both", expand=True)
+            self.cd_lbl   = self.bits_section.cd_lbl
+            self.sw_lbl   = self.bits_section.sw_lbl
+        else:
+            self.bits_board = BitsBoardSection(bits_tab, self.cfg)
+            self.bits_board.pack(fill="both", expand=True)
+
+        # ── Mixer ─────────────────────────────────────────────────
+        mixer_tab = tabs.tab("🎚 Mixer")
+        if self.mic is not None:
+            self.mixer = MixerSection(mixer_tab, self.cfg,
+                                      self.audio, self.mic, app=self.app)
+            self.mixer.pack(fill="both", expand=True)
+
+        # ── Chat — docked Prankcast chat ──────────────────────────
+        chat_tab = tabs.tab("💬 Chat")
+        self.chat_tab_section = ChatTabSection(chat_tab, self.cfg,
+                                                app=self.app)
+        self.chat_tab_section.pack(fill="both", expand=True)
+
+    def _on_tab_change(self):
+        try:
+            current = self._tabs.get()
+        except Exception:
+            return
+        if not hasattr(self, "chat_tab_section"):
+            return
+        if current == "💬 Chat":
+            self.chat_tab_section.activate()
+            self.chat_tab_section.set_visible(True)
+        else:
+            self.chat_tab_section.set_visible(False)
+
     def refresh_theme(self):
-        """Refresh right panel colors after theme change."""
         try:
             self.configure(fg_color=C["bg2"])
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("ui_right_panel.py:refresh_theme: %s", e)
 
 
 

@@ -1,5 +1,5 @@
 """
-ui_header.py — Broadcast Backpack v6.0.0
+ui_header.py — IceCat Show Companion v4.1.0
 HeaderFrame   : two-zone broadcast console header
 MiniModeWindow: always-on-top compact strip
 VU meters     : vertical (header) + horizontal (now-playing)
@@ -12,8 +12,15 @@ from pathlib import Path
 
 from config import C, VERSION, APP_NAME, lighten
 from audio  import AudioManager, RecorderManager, CH_RECORDER, MicManager
+from ui_toast import notify as _notify
+from ui_tooltip import add_tooltip
 
-log = logging.getLogger("broadcast.header")
+try:
+    from midi import HAS_MIDI
+except ImportError:
+    HAS_MIDI = False
+
+log = logging.getLogger("icecat.header")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -59,7 +66,8 @@ class VerticalVU(tk.Canvas):
     def _tick(self):
         try:
             target = float(self._fn())
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_tick: %s", e)
             target = 0.0
         bh = self.H // self.BARS - 1
 
@@ -197,13 +205,15 @@ class TapeRecorderSection(ctk.CTkFrame):
         self._recent_menu.pack(side="left", padx=(8, 0))
         self._refresh_recent_recordings()
 
-        ctk.CTkButton(
+        _rec_folder_btn = ctk.CTkButton(
             info, text="📂", width=26, height=20,
             corner_radius=4, fg_color=C["btn"],
             hover_color=C["btn_hover"],
             font=ctk.CTkFont("Segoe UI", 10),
             command=self._open_recordings_folder
-        ).pack(side="right")
+        )
+        _rec_folder_btn.pack(side="right")
+        add_tooltip(_rec_folder_btn, "Open recordings folder")
 
         # Transport row
         trans = ctk.CTkFrame(left, fg_color="transparent")
@@ -217,38 +227,44 @@ class TapeRecorderSection(ctk.CTkFrame):
             hover_color="#992222",
             command=self._on_rec, **TBTN)
         self._rec_btn.pack(side="left", padx=(0, 2))
+        add_tooltip(self._rec_btn, "Record from mic input")
 
         self._play_btn = ctk.CTkButton(
             trans, text="▶", fg_color=C["green_dim"],
             hover_color=C["green"],
             command=self._on_play, **TBTN)
         self._play_btn.pack(side="left", padx=2)
+        add_tooltip(self._play_btn, "Play back current recording")
 
         self._stop_btn = ctk.CTkButton(
             trans, text="⏹", fg_color=C["btn"],
             hover_color=C["btn_hover"],
             command=self._on_stop, **TBTN)
         self._stop_btn.pack(side="left", padx=2)
+        add_tooltip(self._stop_btn, "Stop recording or playback")
 
         self._loop_btn = ctk.CTkButton(
             trans, text="🔁", fg_color=C["btn"],
             hover_color=C["btn_hover"],
             command=self._on_loop, **TBTN)
         self._loop_btn.pack(side="left", padx=2)
+        add_tooltip(self._loop_btn, "Toggle loop playback")
 
         ctk.CTkFrame(trans, width=1, height=22,
                      fg_color=C["border"]).pack(side="left", padx=4)
 
         SBTN = dict(width=36, height=26, corner_radius=5,
                     font=ctk.CTkFont("Segoe UI", 11))
-        ctk.CTkButton(trans, text="📤",
+        _save_as_btn = ctk.CTkButton(trans, text="📤",
                       fg_color=C["blue"], hover_color=C["blue_mid"],
-                      command=self._on_save_as, **SBTN
-                      ).pack(side="left", padx=2)
-        ctk.CTkButton(trans, text="🗑",
+                      command=self._on_save_as, **SBTN)
+        _save_as_btn.pack(side="left", padx=2)
+        add_tooltip(_save_as_btn, "Save recording to a file")
+        _delete_btn = ctk.CTkButton(trans, text="🗑",
                       fg_color=C["btn"], hover_color=C["red_dim"],
-                      command=self._on_delete, **SBTN
-                      ).pack(side="left", padx=2)
+                      command=self._on_delete, **SBTN)
+        _delete_btn.pack(side="left", padx=2)
+        add_tooltip(_delete_btn, "Delete current recording")
 
         # ── RIGHT: FX grid — 2 columns × 3 rows ──────────────────
         ctk.CTkFrame(body, width=1, fg_color=C["border"]
@@ -274,6 +290,8 @@ class TapeRecorderSection(ctk.CTkFrame):
             b.grid(row=row, column=col, padx=2, pady=2, sticky="ew")
             b.bind("<Button-3>",
                    lambda e, k=key: self._open_fx_settings(e, k))
+            add_tooltip(b, f"Apply {label} effect to the recording\n"
+                           f"(right-click to fine-tune)")
             self._fx_btns[key] = b
 
         fx_frame.grid_columnconfigure(0, weight=1)
@@ -284,7 +302,8 @@ class TapeRecorderSection(ctk.CTkFrame):
             from tkinterdnd2 import DND_FILES
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_file_drop)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_build: %s", e)
             pass
 
     # ── FX toggle & sliders ───────────────────────────────────────
@@ -502,7 +521,8 @@ class TapeRecorderSection(ctk.CTkFrame):
                 self._set_status("IDLE", C["text_dim"])
         try:
             self.after(0, _ui)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_after_play: %s", e)
             pass  # widget destroyed before thread finished
 
     def _on_stop(self):
@@ -610,9 +630,9 @@ class TapeRecorderSection(ctk.CTkFrame):
     def _open_popup(self):
         recs = self.recorder.list_recordings()[-10:][::-1]  # last 10, newest first
         self.update_idletasks()
-        x = self._list_btn.winfo_rootx()
-        y = self._list_btn.winfo_rooty() + \
-            self._list_btn.winfo_height() + 2
+        x = self._play_btn.winfo_rootx()
+        y = self._play_btn.winfo_rooty() + \
+            self._play_btn.winfo_height() + 2
         w = 380
         h = min(len(recs)*28 + 36, 280) if recs else 60
 
@@ -680,8 +700,10 @@ class TapeRecorderSection(ctk.CTkFrame):
             snd = pygame.mixer.Sound(str(path))
             self.recorder._pb_snd = snd
             self.recorder._pb_len = snd.get_length()
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("ui_header.py:_load_file: %s", e)
+            _notify(self, f"Couldn't load recording: {Path(path).name}", "error")
+            return
         short = Path(path).name
         short = short[:24] + "…" if len(short) > 24 else short
         self._set_status(short, C["blue_hi"])
@@ -693,11 +715,11 @@ class TapeRecorderSection(ctk.CTkFrame):
 
 class MicPanel(ctk.CTkFrame):
     """
-    Compact mic control strip — sits between PANIC and tape recorder.
+    Compact mic control strip — sits between MUTE/PAUSE and tape recorder.
     Row 0: MIC label + horizontal VU meter
-    Row 1: 🎙 LIVE/MUTED  |  PTT (hold)
-    Row 2: 🎚 Duck (toggle)  |  🎚 Hold (momentary)
-    Row 3: GAIN slider
+    Row 1: GAIN slider
+    Right column: PTT DUCK | LOCK DUCK | COUGH (stacked)
+    (Mute Mic now lives in the header's MUTE/PAUSE block.)
     """
 
     def __init__(self, parent, app, mic: MicManager):
@@ -706,21 +728,23 @@ class MicPanel(ctk.CTkFrame):
         self.app          = app
         self.mic          = mic
         self._duck_toggled = False
+        self._ptt_held     = False  # guards against key-repeat / duplicate press
+        self._vu_level     = 0.0
         self._build()
         self._tick()
 
     def _fade_setter(self, v: float):
-        """Push a value into both the audio engine and the soundboard slider."""
+        """Push a value into the audio engine (queue/music fade level)."""
         try:
             self.app.audio.set_performance_fade(v)
-            self.app.soundboard._set_fade(v)
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("ui_header.py:_fade_setter: %s", e)
 
     def _fade_getter(self) -> float:
         try:
             return self.app.audio.get_performance_fade()
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_fade_getter: %s", e)
             return 1.0
 
     def _duck_duration(self) -> float:
@@ -767,23 +791,41 @@ class MicPanel(ctk.CTkFrame):
             height=14
         ).pack(side="left", fill="x", expand=True)
 
-        # ── Right: LIVE + DUCK ────────────────────────────────────
+        # ── Right: PTT DUCK + LOCK DUCK + COUGH ──────────────────
         right = ctk.CTkFrame(body, fg_color="transparent")
         right.pack(side="left", fill="y")
 
-        self._mute_btn = ctk.CTkButton(
-            right, text="🎙 LIVE", width=76, height=26,
+        self._ptt_duck_btn = ctk.CTkButton(
+            right, text="🎚 PTT DUCK", width=76, height=23,
             corner_radius=5,
-            fg_color=C["green"], hover_color=C["green_dim"],
-            font=S10B, command=self._toggle_mute)
-        self._mute_btn.pack(fill="x", pady=(0, 3))
+            fg_color=C["btn"], hover_color=C["btn_hover"],
+            text_color=C["text"], font=S10B,
+            command=lambda: None)  # handled by press/release hit-test
+        self._ptt_duck_btn.pack(fill="x", pady=(0, 2))
+        add_tooltip(self._ptt_duck_btn,
+                    "Hold to duck soundboard/queue audio\n"
+                    "(releases back up when you let go)")
 
         self._duck_tog_btn = ctk.CTkButton(
-            right, text="🎚 Duck", width=76, height=26,
+            right, text="🔒 LOCK DUCK", width=76, height=23,
             corner_radius=5,
             fg_color=C["btn"], hover_color=C["btn_hover"],
             font=S10B, command=self._duck_toggle)
-        self._duck_tog_btn.pack(fill="x")
+        self._duck_tog_btn.pack(fill="x", pady=(0, 2))
+        add_tooltip(self._duck_tog_btn,
+                    "Click to duck and hold — click again to restore")
+
+        self._cough_btn = ctk.CTkButton(
+            right, text="💨 COUGH", width=76, height=23,
+            corner_radius=5,
+            fg_color="#3a1a00", hover_color="#5a2800",
+            text_color=C["amber"], font=S10B,
+            command=lambda: None)  # handled by press/release
+        self._cough_btn.pack(fill="x")
+        add_tooltip(self._cough_btn, "Hold to mute mic (push-to-talk style)")
+        # Push-to-talk: press to mute, release to unmute
+        self._cough_btn.bind("<ButtonPress-1>", lambda e: self._cough_press())
+        self._cough_btn.bind("<ButtonRelease-1>", lambda e: self._cough_release())
 
     # ── Mute / PTT ────────────────────────────────────────────────
 
@@ -797,49 +839,109 @@ class MicPanel(ctk.CTkFrame):
                     "No mic input device is bound.\n\n"
                     "Go to Settings \u2192 Audio \u2192 Mic Input Device "
                     "and select your microphone.")
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_toggle_mute: %s", e)
                 pass
             return
         muted = self.mic.toggle_mute()
         self._update_mute_btn(muted)
 
     def _update_mute_btn(self, muted: bool):
+        try:
+            btn = self.app.header.mute_btn
+        except Exception as e:
+            log.warning("ui_header.py:_update_mute_btn: %s", e)
+            return
         if muted:
-            self._mute_btn.configure(
+            btn.configure(
                 text="🔴 MUTED",
-                fg_color=C["red_dim"], hover_color=C["red_dim"])
+                fg_color=C["red_dim"], hover_color=C["red_dim"],
+                text_color=C["text_hi"])
         else:
-            self._mute_btn.configure(
-                text="🎙 LIVE",
-                fg_color=C["green"], hover_color=C["green_dim"])
+            c = self.app.cfg.get_btn_custom("mute", 0)
+            btn.configure(
+                text="🎙 MUTE MIC",
+                fg_color=c.get("color", C["green"]) or C["green"],
+                hover_color=C["green_dim"],
+                text_color=c.get("text_color", C["bg"]) or C["bg"])
 
-    # ── Duck toggle ───────────────────────────────────────────────
+    # ── PTT Duck (hold to duck) ───────────────────────────────────
+
+    def _ptt_duck_press(self):
+        """Hold to duck — fades music down while held."""
+        if self._duck_toggled:
+            return  # lock duck already active, don't interfere
+        if self._ptt_held:
+            return  # already held — ignore key-repeat/duplicate press
+                    # events, which would otherwise re-capture the
+                    # restore target from the already-ducked level
+        self._ptt_held = True
+        dur = self._duck_duration()
+        self.mic._pre_duck_fade = self._fade_getter()
+        target = float(self.app.cfg.config.get("mic_duck_level", 0.3))
+        self._ptt_duck_color_hold()
+        self.mic.duck_smooth(self._fade_getter(), target, dur,
+                             self.after, self._fade_setter)
+
+    def _ptt_duck_color_hold(self):
+        """Keep re-asserting the amber highlight while held. CTkButton
+        has its own native press/hover styling that fights a one-time
+        .configure() call, making the button flash back to its idle
+        look almost immediately even though the duck is still active."""
+        if not self._ptt_held:
+            return
+        try:
+            self._ptt_duck_btn.configure(
+                fg_color=C["amber"], text_color=C["bg"])
+        except Exception:
+            pass
+        self.after(120, self._ptt_duck_color_hold)
+
+    def _ptt_duck_release(self):
+        """Release PTT duck — fades music back up."""
+        if self._duck_toggled:
+            return  # lock duck active, release does nothing
+        if not self._ptt_held:
+            return  # not actually held — ignore stray release events
+        self._ptt_held = False
+        dur = self._duck_duration()
+        try:
+            self._ptt_duck_btn.configure(
+                fg_color=C["btn"], text_color=C["text"])
+        except Exception:
+            pass
+        self.mic.duck_smooth(self._fade_getter(), self.mic._pre_duck_fade,
+                             dur, self.after, self._fade_setter)
+
+    # ── Duck toggle (lock duck) ───────────────────────────────────
 
     def _duck_toggle(self):
-        """Toggle duck: press to fade down, press again to fade back up."""
+        """Lock duck: press to fade down and hold, press again to restore."""
         dur = self._duck_duration()
         if not self._duck_toggled:
-            # Duck down
             self._duck_toggled      = True
             self.mic._duck_active   = True
             self.mic._pre_duck_fade = self._fade_getter()
             target = float(self.app.cfg.config.get("mic_duck_level", 0.3))
-            self._duck_tog_btn.configure(
-                fg_color=C["amber"], text_color=C["bg"],
-                text="🎚 Ducked")
-            self.mic.duck_smooth(
-                self._fade_getter(), target, dur,
-                self.after, self._fade_setter)
+            try:
+                self._duck_tog_btn.configure(
+                    fg_color=C["amber"], text_color=C["bg"],
+                    text="🔓 UNLOCK")
+            except Exception as e:
+                log.warning("ui_header.py:_duck_toggle (button, engage): %s", e)
+            self.mic.duck_smooth(self._fade_getter(), target, dur,
+                                 self.after, self._fade_setter)
         else:
-            # Unduck
             self._duck_toggled    = False
             self.mic._duck_active = False
-            self._duck_tog_btn.configure(
-                fg_color=C["btn"], text_color=C["text"],
-                text="🎚 Duck")
-            self.mic.duck_smooth(
-                self._fade_getter(), self.mic._pre_duck_fade, dur,
-                self.after, self._fade_setter)
+            try:
+                self._duck_tog_btn.configure(
+                    fg_color=C["btn"], text_color=C["text"],
+                    text="🔒 LOCK DUCK")
+            except Exception as e:
+                log.warning("ui_header.py:_duck_toggle (button, release): %s", e)
+            self.mic.duck_smooth(self._fade_getter(), self.mic._pre_duck_fade,
+                                 dur, self.after, self._fade_setter)
 
     # ── Surprise buttons ─────────────────────────────────────────
 
@@ -881,7 +983,8 @@ class MicPanel(ctk.CTkFrame):
                              self.after, self._fade_setter)
         try:
             self.app.right_panel.session_log.log_event("☕ On break")
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_brb: %s", e)
             pass
 
     def _back(self):
@@ -895,7 +998,8 @@ class MicPanel(ctk.CTkFrame):
             self._update_mute_btn(False)
         try:
             self.app.right_panel.session_log.log_event("🎙 Back on air")
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_back: %s", e)
             pass
 
     def _clip_it(self):
@@ -906,18 +1010,30 @@ class MicPanel(ctk.CTkFrame):
             sl._entries.append({"ts": ts, "type": "gold",
                                  "text": "⭐ CLIP THIS"})
             sl._write([(f"[{ts}] ", "ts"), ("⭐ CLIP THIS", "gold")])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_clip_it: %s", e)
             pass
         try:
             self.app.log_gold_moment()
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_clip_it: %s", e)
             pass
 
     # ── Tick ──────────────────────────────────────────────────────
 
+    ATTACK_ALPHA = 0.55   # how fast the bar rises (higher = faster)
+    DECAY_STEP   = 0.07   # level drop per tick when falling
+
     def _tick(self):
         try:
-            level = self.mic.get_level()
+            target = self.mic.get_level()
+            if target > self._vu_level:
+                self._vu_level = (self._vu_level * (1 - self.ATTACK_ALPHA)
+                                   + target * self.ATTACK_ALPHA)
+            else:
+                self._vu_level = max(0.0, self._vu_level - self.DECAY_STEP)
+            level = self._vu_level
+
             self._vu_canvas.update_idletasks()
             w = self._vu_canvas.winfo_width()
             if w > 4:
@@ -934,10 +1050,11 @@ class MicPanel(ctk.CTkFrame):
             else:
                 self._mic_status_lbl.configure(
                     text="🎙 NO DEVICE", text_color=C["red_dim"])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_tick: %s", e)
             pass
         if self.winfo_exists():
-            self.after(80, self._tick)
+            self.after(40, self._tick)
 
 
 
@@ -970,37 +1087,59 @@ class HeaderFrame(ctk.CTkFrame):
 
         self._call_running = False
         self._call_start   = None
+        self._ptt_duck_active = False
 
         self._build()
+        self._register_ptt_duck_global_bindings()
+
+    # ── PTT Duck — robust press/release (root-level hit-test) ──────
+    #
+    # CTkButton is composed of internal canvas/label sub-widgets, so a
+    # <ButtonPress-1>/<ButtonRelease-1> bound directly to the button can
+    # silently never fire if the click lands on a child instead of the
+    # button frame itself. Instead we bind once at the toplevel window
+    # and hit-test the button's screen geometry, the same pattern used
+    # for DnD drop routing.
+    def _register_ptt_duck_global_bindings(self):
+        try:
+            root = self.winfo_toplevel()
+            root.bind_all("<ButtonPress-1>", self._on_global_press, add="+")
+            root.bind_all("<ButtonRelease-1>", self._on_global_release, add="+")
+        except Exception as e:
+            log.warning("ui_header.py:_register_ptt_duck_global_bindings: %s", e)
+
+    def _widget_hit(self, widget, e) -> bool:
+        try:
+            x1 = widget.winfo_rootx()
+            y1 = widget.winfo_rooty()
+            x2 = x1 + widget.winfo_width()
+            y2 = y1 + widget.winfo_height()
+            return x1 <= e.x_root <= x2 and y1 <= e.y_root <= y2
+        except Exception:
+            return False
+
+    def _on_global_press(self, e):
+        try:
+            if self._widget_hit(self.mic_panel._ptt_duck_btn, e):
+                self._ptt_duck_active = True
+                self.mic_panel._ptt_duck_press()
+        except Exception as ex:
+            log.warning("ui_header.py:_on_global_press: %s", ex)
+
+    def _on_global_release(self, e):
+        try:
+            if self._ptt_duck_active:
+                self._ptt_duck_active = False
+                self.mic_panel._ptt_duck_release()
+        except Exception as ex:
+            log.warning("ui_header.py:_on_global_release: %s", ex)
 
     # ── Build ─────────────────────────────────────────────────────
 
     def _build(self):
-        from ui_dialogs import load_logo
-
-        # ── LEFT: Logo + Branding ────────────────────────────────
-        left = ctk.CTkFrame(self, fg_color="transparent")
-        left.pack(side="left", padx=(6, 0), pady=4)
-
-        brand_f = ctk.CTkFrame(left, fg_color="transparent")
-        brand_f.pack(side="left")
-        logo = load_logo((44, 50))
-        if logo:
-            ctk.CTkLabel(brand_f, image=logo, text="").pack(side="left", padx=(0, 6))
-        brand_txt = ctk.CTkFrame(brand_f, fg_color="transparent")
-        brand_txt.pack(side="left")
-        ctk.CTkLabel(brand_txt, text=APP_NAME,
-                     font=ctk.CTkFont("Segoe UI", 13, "bold"),
-                     text_color=C["text"]).pack(anchor="w")
-        ctk.CTkLabel(brand_txt,
-                     text=(f"{self.app.cfg.config.get('show_name', 'My Show')}"
-                           f"  •  v{VERSION}"),
-                     font=ctk.CTkFont("Segoe UI", 11),
-                     text_color=C["text_dim"]).pack(anchor="w")
-
         # ── CENTRE: all broadcast controls in one row ─────────────
         mid = ctk.CTkFrame(self, fg_color="transparent")
-        mid.pack(side="left", fill="both", expand=True, padx=(12, 0), pady=4)
+        mid.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=4)
 
         # ON AIR badge
         self.onair_frame = ctk.CTkFrame(
@@ -1037,6 +1176,9 @@ class HeaderFrame(ctk.CTkFrame):
         self.golive_btn.pack(side="left", padx=(0, 8))
         self.golive_btn.bind("<Button-3>",
             lambda e: self._btn_ctx(e, "golive", 0, allow_rename=True))
+        add_tooltip(self.golive_btn,
+                    "Start/end the show and stream\n"
+                    "(right-click to customize label/color)")
 
         ctk.CTkFrame(mid, width=1, height=36, fg_color=C["border"]).pack(side="left", padx=6)
 
@@ -1054,103 +1196,103 @@ class HeaderFrame(ctk.CTkFrame):
 
         ctk.CTkFrame(mid, width=1, height=36, fg_color=C["border"]).pack(side="left", padx=6)
 
-        # COUNTDOWN block
-        cd_blk = ctk.CTkFrame(mid, fg_color="transparent")
-        cd_blk.pack(side="left", padx=(0, 8))
-        ctk.CTkLabel(cd_blk, text="COUNTDOWN",
-                     font=ctk.CTkFont("Segoe UI", 11),
+        # ── COMPACT LEVEL METERS — 4 channels always visible ─────
+        meters_blk = ctk.CTkFrame(mid, fg_color="transparent")
+        meters_blk.pack(side="left", padx=(0, 8))
+
+        ctk.CTkLabel(meters_blk, text="LEVELS",
+                     font=ctk.CTkFont("Segoe UI", 9),
                      text_color=C["text_dim"]).pack(anchor="w")
-        self.cd_lbl = ctk.CTkLabel(
-            cd_blk, text="00:00",
-            font=ctk.CTkFont("Courier New", 15, "bold"),
-            text_color=C["text"])
-        self.cd_lbl.pack(anchor="w")
-        cd_ctrl = ctk.CTkFrame(cd_blk, fg_color="transparent")
-        cd_ctrl.pack(anchor="w")
-        self.cd_entry = ctk.CTkEntry(
-            cd_ctrl, width=46, height=18,
-            placeholder_text="MM:SS",
-            font=ctk.CTkFont("Segoe UI", 11))
-        self.cd_entry.pack(side="left", padx=(0, 2))
-        ctk.CTkButton(cd_ctrl, text="▶", width=20, height=18,
-                      corner_radius=3, fg_color=C["green"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.start_countdown).pack(side="left", padx=1)
-        ctk.CTkButton(cd_ctrl, text="⏹", width=20, height=18,
-                      corner_radius=3, fg_color=C["btn"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.stop_countdown).pack(side="left", padx=1)
-        ctk.CTkButton(cd_ctrl, text="5m", width=22, height=18,
-                      corner_radius=3, fg_color=C["btn"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=lambda: self.app.quick_countdown(5)).pack(side="left", padx=1)
-        ctk.CTkButton(cd_ctrl, text="10m", width=26, height=18,
-                      corner_radius=3, fg_color=C["btn"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=lambda: self.app.quick_countdown(10)).pack(side="left", padx=1)
+
+        bars_row = tk.Frame(meters_blk, bg=C["bg2"])
+        bars_row.pack(anchor="w")
+
+        def _make_bar(parent, label):
+            col = tk.Frame(parent, bg=C["bg2"])
+            col.pack(side="left", padx=(0, 6))
+            tk.Label(col, text=label, bg=C["bg2"], fg=C["text_dim"],
+                     font=("Segoe UI", 8)).pack(anchor="w")
+            canvas = tk.Canvas(col, width=52, height=9,
+                                bg=C["elevated"], highlightthickness=0)
+            canvas.pack()
+            bar = canvas.create_rectangle(0, 0, 0, 9,
+                                          fill=C["green"], outline="")
+            return canvas, bar
+
+        self._lm_mic_cv,   self._lm_mic_bar   = _make_bar(bars_row, "MIC")
+        self._lm_board_cv, self._lm_board_bar  = _make_bar(bars_row, "BOARD")
+        self._lm_queue_cv, self._lm_queue_bar  = _make_bar(bars_row, "QUEUE")
+        self._lm_bcast_cv, self._lm_bcast_bar  = _make_bar(bars_row, "BCAST")
+
+        self._level_meter_tick()
 
         ctk.CTkFrame(mid, width=1, height=36, fg_color=C["border"]).pack(side="left", padx=6)
 
-        # STOPWATCH block — count UP timer
-        sw_blk = ctk.CTkFrame(mid, fg_color="transparent")
-        sw_blk.pack(side="left", padx=(0, 8))
-        ctk.CTkLabel(sw_blk, text="STOPWATCH",
-                     font=ctk.CTkFont("Segoe UI", 11),
-                     text_color=C["text_dim"]).pack(anchor="w")
-        self.sw_lbl = ctk.CTkLabel(
-            sw_blk, text="00:00",
-            font=ctk.CTkFont("Courier New", 15, "bold"),
-            text_color=C["text"])
-        self.sw_lbl.pack(anchor="w")
-        sw_ctrl = ctk.CTkFrame(sw_blk, fg_color="transparent")
-        sw_ctrl.pack(anchor="w")
-        ctk.CTkButton(sw_ctrl, text="▶", width=20, height=18,
-                      corner_radius=3, fg_color=C["green"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.start_stopwatch).pack(side="left", padx=1)
-        ctk.CTkButton(sw_ctrl, text="⏸", width=20, height=18,
-                      corner_radius=3, fg_color=C["btn"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.pause_stopwatch).pack(side="left", padx=1)
-        ctk.CTkButton(sw_ctrl, text="⏹", width=20, height=18,
-                      corner_radius=3, fg_color=C["btn"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.reset_stopwatch).pack(side="left", padx=1)
-        ctk.CTkButton(sw_ctrl, text="📌", width=20, height=18,
-                      corner_radius=3, fg_color=C["amber"],
-                      font=ctk.CTkFont("Segoe UI", 11),
-                      command=self.app.lap_stopwatch).pack(side="left", padx=1)
-
-        ctk.CTkFrame(mid, width=1, height=36, fg_color=C["border"]).pack(side="left", padx=6)
-
-        # MUTE + PANIC — stacked vertically
+        # MUTE MIC + PAUSE/PLAY — stacked vertically
         mp_blk = ctk.CTkFrame(mid, fg_color="transparent")
         mp_blk.pack(side="left", padx=(0, 0))
 
         _mu = self.app.cfg.get_btn_custom("mute", 0)
         self.mute_btn = ctk.CTkButton(
-            mp_blk, text="🔇 MUTE", width=86, height=26,
+            mp_blk, text="🎙 MUTE MIC", width=86, height=26,
             corner_radius=5,
-            fg_color=_mu.get("color", C["btn"]) or C["btn"],
-            text_color=_mu.get("text_color", C["text"]) or C["text"],
+            fg_color=_mu.get("color", C["green"]) or C["green"],
+            text_color=_mu.get("text_color", C["bg"]) or C["bg"],
+            hover_color=C["green_dim"],
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
-            command=self.app.toggle_mute)
+            command=lambda: self.mic_panel._toggle_mute())
         self.mute_btn.pack(pady=(0, 3))
         self.mute_btn.bind("<Button-3>",
             lambda e: self._btn_ctx(e, "mute", 0, allow_rename=False))
+        add_tooltip(self.mute_btn,
+                    "Mute/unmute mic (right-click to customize)")
 
-        _pa = self.app.cfg.get_btn_custom("panic", 0)
+        _pa = self.app.cfg.get_btn_custom("pause_all", 0)
         self.panic_btn = ctk.CTkButton(
-            mp_blk, text="🚨 PANIC", width=86, height=26,
+            mp_blk, text="⏸ PAUSE", width=86, height=26,
             corner_radius=5,
             fg_color=_pa.get("color", C["panic"]) or C["panic"],
             text_color=_pa.get("text_color", C["text_hi"]) or C["text_hi"],
             hover_color="#ff0000",
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
-            command=self.app.panic)
-        self.panic_btn.pack()
+            command=self.app.toggle_pause_all)
+        self.panic_btn.pack(pady=(0, 3))
         self.panic_btn.bind("<Button-3>",
-            lambda e: self._btn_ctx(e, "panic", 0, allow_rename=False))
+            lambda e: self._btn_ctx(e, "pause_all", 0, allow_rename=False))
+        add_tooltip(self.panic_btn,
+                    "Stop all audio immediately — soundboard, queue,\n"
+                    "and recorder (right-click to customize)")
+
+        row3 = ctk.CTkFrame(mp_blk, fg_color="transparent")
+        row3.pack()
+
+        _sa = self.app.cfg.get_btn_custom("stop_all", 0)
+        self.stop_all_btn = ctk.CTkButton(
+            row3, text="⏹ STOP", width=41, height=26,
+            corner_radius=5,
+            fg_color=_sa.get("color", C["btn"]) or C["btn"],
+            text_color=_sa.get("text_color", C["text"]) or C["text"],
+            hover_color=C["red_dim"],
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=self.app.stop_all_audio)
+        self.stop_all_btn.pack(side="left", padx=(0, 4))
+        self.stop_all_btn.bind("<Button-3>",
+            lambda e: self._btn_ctx(e, "stop_all", 0, allow_rename=False))
+        add_tooltip(self.stop_all_btn,
+                    "Stop soundboard + queue playback\n"
+                    "(right-click to customize)")
+
+        self.midi_learn_btn = ctk.CTkButton(
+            row3, text="🎹 MIDI", width=41, height=26,
+            corner_radius=5,
+            fg_color=C["btn"], text_color=C["text"],
+            hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=self.app.toggle_midi_learn_mode)
+        self.midi_learn_btn.pack(side="left")
+        add_tooltip(self.midi_learn_btn,
+                    "Toggle MIDI Learn mode — right-click any button\n"
+                    "afterward to assign it to a controller")
 
         # ── MIC PANEL ────────────────────────────────────────────
         ctk.CTkFrame(mid, width=1, height=36,
@@ -1159,49 +1301,11 @@ class HeaderFrame(ctk.CTkFrame):
         self.mic_panel = MicPanel(mid, self.app, self.app.mic)
         self.mic_panel.pack(side="left", fill="y", pady=4)
 
-        # ── Surprise buttons ─────────────────────────────────────
+        # ── NOW PLAYING — track name/time/levels/date, real-time ──
         ctk.CTkFrame(mid, width=1, height=36,
                      fg_color=C["border"]).pack(side="left", padx=6)
 
-        sb_blk = ctk.CTkFrame(mid, fg_color="transparent")
-        sb_blk.pack(side="left", fill="y", pady=4)
-
-        SBBTN = dict(width=76, height=26, corner_radius=4,
-                     font=ctk.CTkFont("Segoe UI", 10, "bold"))
-
-        # 2x2 grid so all 4 fit in the header height
-        row0 = ctk.CTkFrame(sb_blk, fg_color="transparent")
-        row0.pack(pady=(0, 3))
-        row1 = ctk.CTkFrame(sb_blk, fg_color="transparent")
-        row1.pack()
-
-        self._cough_btn = ctk.CTkButton(row0, text="💨 COUGH",
-                      fg_color="#3a1a00", hover_color="#5a2800",
-                      text_color=C["amber"],
-                      command=lambda: None,  # handled by press/release
-                      **SBBTN)
-        self._cough_btn.pack(side="left", padx=(0, 3))
-        # Push-to-talk: press to mute, release to unmute
-        self._cough_btn.bind("<ButtonPress-1>", lambda e: self.mic_panel._cough_press())
-        self._cough_btn.bind("<ButtonRelease-1>", lambda e: self.mic_panel._cough_release())
-
-        ctk.CTkButton(row0, text="☕ BREAK",
-                      fg_color=C["btn"], hover_color=C["btn_hover"],
-                      text_color=C["text"],
-                      command=self.mic_panel._brb,
-                      **SBBTN).pack(side="left")
-
-        ctk.CTkButton(row1, text="🎙 BACK",
-                      fg_color=C["btn"], hover_color=C["btn_hover"],
-                      text_color=C["text"],
-                      command=self.mic_panel._back,
-                      **SBBTN).pack(side="left", padx=(0, 3))
-
-        ctk.CTkButton(row1, text="⭐ CLIP IT",
-                      fg_color="#2a1f00", hover_color="#3a2d00",
-                      text_color=C["gold"],
-                      command=self.mic_panel._clip_it,
-                      **SBBTN).pack(side="left")
+        self._build_now_playing(mid)
 
         # ── RIGHT: recorder zone — natural width ─────────────────
         ctk.CTkFrame(self, width=1, height=self.HEIGHT - 12,
@@ -1218,6 +1322,69 @@ class HeaderFrame(ctk.CTkFrame):
         self.tape_recorder.pack(side="left", fill="y")
 
 
+
+    LM_ATTACK_ALPHA = 0.55   # how fast bars rise (higher = faster)
+    LM_DECAY_STEP   = 0.07   # level drop per tick when falling
+
+    def _level_meter_tick(self):
+        """Update the 4 compact header VU bars, smoothed for a fluid look."""
+        try:
+            if not hasattr(self, "_lm_smoothed"):
+                self._lm_smoothed = {"mic": 0.0, "board": 0.0,
+                                      "queue": 0.0, "bcast": 0.0}
+
+            def _smooth(key, target):
+                cur = self._lm_smoothed[key]
+                if target > cur:
+                    cur = cur * (1 - self.LM_ATTACK_ALPHA) + target * self.LM_ATTACK_ALPHA
+                else:
+                    cur = max(0.0, cur - self.LM_DECAY_STEP)
+                self._lm_smoothed[key] = cur
+                return cur
+
+            def _paint(canvas, bar, level):
+                canvas.update_idletasks()
+                w = canvas.winfo_width()
+                if w < 4:
+                    return
+                fill_w = int(w * min(1.0, max(0.0, level)))
+                col = (C["red"]   if level > 0.80 else
+                       C["amber"] if level > 0.50 else
+                       C["green"])
+                canvas.coords(bar, 0, 0, fill_w, 9)
+                canvas.itemconfig(bar, fill=col)
+
+            mic_lvl   = _smooth("mic",   self.app.mic.get_level())
+            board_lvl = _smooth("board", self.app.audio.get_soundboard_vu_level())
+            queue_lvl = _smooth("queue", self.app.audio.get_queue_vu_level())
+            bcast_lvl = _smooth("bcast", self.app.audio.get_broadcast_vu_level())
+
+            _paint(self._lm_mic_cv,   self._lm_mic_bar,   mic_lvl)
+            _paint(self._lm_board_cv, self._lm_board_bar,  board_lvl)
+            _paint(self._lm_queue_cv, self._lm_queue_bar,  queue_lvl)
+            _paint(self._lm_bcast_cv, self._lm_bcast_bar,  bcast_lvl)
+        except Exception as e:
+            log.warning("ui_header.py:_level_meter_tick: %s", e)
+        if self.winfo_exists():
+            self.after(40, self._level_meter_tick)
+
+    # ── Countdown / stopwatch stub labels (controls moved to Bits tab) ──
+    # These attributes are referenced by main.py tick methods; keep them alive.
+    @property
+    def cd_lbl(self):
+        return getattr(self, "_cd_lbl_stub", None)
+
+    @cd_lbl.setter
+    def cd_lbl(self, v):
+        self._cd_lbl_stub = v
+
+    @property
+    def sw_lbl(self):
+        return getattr(self, "_sw_lbl_stub", None)
+
+    @sw_lbl.setter
+    def sw_lbl(self, v):
+        self._sw_lbl_stub = v
 
     def start_call_from_log(self):
         """Called by session log Start Call button."""
@@ -1249,6 +1416,137 @@ class HeaderFrame(ctk.CTkFrame):
         self.call_lbl.configure(text=f"{e//60:02d}:{e%60:02d}")
         self.after(1000, self._tick_call)
 
+    # ── Now Playing (header, persists across both tabs) ────────────
+    #
+    # Shows whatever audio.get_now_playing() currently reports — a
+    # soundboard sound or either deck, whichever started most recently
+    # and is still active. The level bar reflects real audio levels
+    # (board or queue, whichever matches what's actually playing), not
+    # a simulated/randomized one.
+
+    def _build_now_playing(self, parent):
+        blk = ctk.CTkFrame(parent, fg_color="transparent")
+        blk.pack(side="left", fill="both", expand=True, pady=4)
+
+        S9  = ctk.CTkFont("Segoe UI", 9)
+        S14 = ctk.CTkFont("Segoe UI", 14, "bold")
+
+        ctk.CTkLabel(blk, text="NOW PLAYING", font=S9,
+                     text_color=C["text_dim"]).pack(anchor="w")
+
+        self._np_track_lbl = ctk.CTkLabel(
+            blk, text="—", font=S14, text_color=C["text"],
+            anchor="w")
+        self._np_track_lbl.pack(anchor="w", fill="x")
+
+        time_row = ctk.CTkFrame(blk, fg_color="transparent")
+        time_row.pack(anchor="w", fill="x", pady=(2, 2))
+        self._np_time_lbl = ctk.CTkLabel(
+            time_row, text="--:-- / --:--",
+            font=ctk.CTkFont("Courier New", 12, "bold"),
+            text_color=C["text_dim"], width=110, anchor="w")
+        self._np_time_lbl.pack(side="left")
+        self._np_vu_canvas = tk.Canvas(
+            time_row, width=80, height=10, bg=C["elevated"],
+            highlightthickness=0)
+        self._np_vu_canvas.pack(side="left", padx=(8, 0))
+        self._np_vu_bar = self._np_vu_canvas.create_rectangle(
+            0, 0, 0, 10, fill=C["green"], outline="")
+        self._np_vu_level = 0.0
+
+        self._np_dt_lbl = ctk.CTkLabel(
+            blk, text="", font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"], anchor="w")
+        self._np_dt_lbl.pack(anchor="w")
+
+        self._now_playing_tick()
+
+    def _now_playing_tick(self):
+        import time as _t
+        from datetime import datetime as _dt
+        try:
+            np = self.app.audio.get_now_playing()
+            if np:
+                _ch, info = np
+                label = info.get("label", "") or "—"
+                bank  = info.get("bank", "")
+                start = info.get("start", _t.monotonic())
+                dur   = info.get("duration", 0.0)
+                if info.get("paused", False):
+                    elapsed = info.get("paused_elapsed", 0.0)
+                else:
+                    elapsed = _t.monotonic() - start
+
+                self._np_track_lbl.configure(
+                    text=f"{label}  ({bank})" if bank else label)
+
+                if dur > 0:
+                    rem = max(0.0, dur - elapsed)
+                    e_s, r_s = int(elapsed), int(rem)
+                    self._np_time_lbl.configure(
+                        text=f"{e_s//60}:{e_s%60:02d} / -{r_s//60}:{r_s%60:02d}")
+                else:
+                    self._np_time_lbl.configure(text="--:-- / --:--")
+
+                # Real level — board or queue, whichever this actually is
+                try:
+                    if bank.startswith("Deck"):
+                        target = self.app.audio.get_queue_vu_level()
+                    else:
+                        target = self.app.audio.get_soundboard_vu_level()
+                except Exception:
+                    target = 0.0
+            else:
+                self._np_track_lbl.configure(text="—")
+                self._np_time_lbl.configure(text="--:-- / --:--")
+                target = 0.0
+
+            # Same attack/decay envelope used elsewhere in the header
+            if target > self._np_vu_level:
+                self._np_vu_level = (self._np_vu_level * 0.45
+                                      + target * 0.55)
+            else:
+                self._np_vu_level = max(0.0, self._np_vu_level - 0.07)
+
+            self._np_vu_canvas.update_idletasks()
+            w = self._np_vu_canvas.winfo_width()
+            if w > 4:
+                fill_w = int(w * min(1.0, self._np_vu_level))
+                col = (C["red"]   if self._np_vu_level > 0.80 else
+                       C["amber"] if self._np_vu_level > 0.50 else
+                       C["green"])
+                self._np_vu_canvas.coords(self._np_vu_bar, 0, 0, fill_w, 10)
+                self._np_vu_canvas.itemconfig(self._np_vu_bar, fill=col)
+
+            self._np_dt_lbl.configure(
+                text=_dt.now().strftime("%I:%M %p  %a, %m/%d/%Y"))
+        except Exception as e:
+            log.warning("ui_header.py:_now_playing_tick: %s", e)
+        if self.winfo_exists():
+            self.after(250, self._now_playing_tick)
+
+    _HEADER_MIDI_ACTIONS = {
+        "golive":    ("go_live",   "GO LIVE"),
+        "mute":      ("mute_mic",  "Mute Mic"),
+        "pause_all": ("pause_all", "Pause/Resume All Audio"),
+        "stop_all":  ("stop_all",  "Stop All Audio"),
+    }
+    _HEADER_MIDI_WIDGETS = {
+        "golive":    "golive_btn",
+        "mute":      "mute_btn",
+        "pause_all": "panic_btn",
+        "stop_all":  "stop_all_btn",
+    }
+    # Our push/toggle/hold/sound/cc classification for each header
+    # button (distinct from btn_type below, which just identifies
+    # *which* header button this is).
+    _HEADER_CONTROL_TYPES = {
+        "golive":    "push",
+        "mute":      "toggle",
+        "pause_all": "toggle",
+        "stop_all":  "push",
+    }
+
     def _btn_ctx(self, e, btn_type, idx, allow_rename):
         from ui_dialogs import ButtonSettingsDialog
         m = tk.Menu(self, tearoff=0,
@@ -1262,18 +1560,43 @@ class HeaderFrame(ctk.CTkFrame):
         m.add_command(label="↩  Reset",
                       command=lambda: self._reset_custom(
                           btn_type, idx))
+        if HAS_MIDI and btn_type in self._HEADER_MIDI_ACTIONS:
+            action_id, label = self._HEADER_MIDI_ACTIONS[btn_type]
+            m.add_separator()
+            m.add_command(
+                label="🎹  Set MIDI...",
+                command=lambda: self._open_header_midi_popup(btn_type))
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
             m.grab_release()
 
+    def _open_header_midi_popup(self, btn_type):
+        from ui_midi_learn import open_button_config_dialog
+        action_id, label = self._HEADER_MIDI_ACTIONS[btn_type]
+        widget = getattr(self, self._HEADER_MIDI_WIDGETS[btn_type], None)
+        if widget is None:
+            return
+        # Register for on-screen flash the first time this is opened —
+        # cheap to redo every time, avoids needing a separate build-time
+        # hook for these buttons.
+        registry = getattr(self.app, "midi_flash_widgets", None)
+        if registry is None:
+            registry = {}
+            self.app.midi_flash_widgets = registry
+        registry[action_id] = widget
+        control_type = self._HEADER_CONTROL_TYPES.get(btn_type, "push")
+        open_button_config_dialog(widget, self.app, action_id, label,
+                                  kind="note", button_type=control_type)
+
     def _open_customize(self, btn_type, idx, allow_rename):
         from ui_dialogs import ButtonSettingsDialog
         custom = self.app.cfg.get_btn_custom(btn_type, idx)
         defs   = {
-            "golive": ("GO LIVE",  C["blue"],  C["text_hi"]),
-            "panic":  ("🚨 PANIC", C["panic"], C["text_hi"]),
-            "mute":   ("🔇 MUTE",  C["btn"],   C["text"]),
+            "golive":    ("GO LIVE",     C["blue"],  C["text_hi"]),
+            "pause_all": ("⏸ PAUSE",     C["panic"], C["text_hi"]),
+            "stop_all":  ("⏹ STOP ALL",  C["btn"],   C["text"]),
+            "mute":      ("🎙 MUTE MIC", C["green"], C["bg"]),
         }
         dl, dc, dt = defs.get(btn_type, ("", C["btn"], C["text"]))
         dlg = ButtonSettingsDialog(
@@ -1306,12 +1629,16 @@ class HeaderFrame(ctk.CTkFrame):
                 text_color=c.get("text_color",C["text_hi"]) or C["text_hi"])
         elif btn_type == "mute":
             self.mute_btn.configure(
-                fg_color=c.get("color",C["btn"]) or C["btn"],
-                text_color=c.get("text_color",C["text"]) or C["text"])
-        elif btn_type == "panic":
+                fg_color=c.get("color",C["green"]) or C["green"],
+                text_color=c.get("text_color",C["bg"]) or C["bg"])
+        elif btn_type == "pause_all":
             self.panic_btn.configure(
                 fg_color=c.get("color",C["panic"]) or C["panic"],
                 text_color=c.get("text_color",C["text_hi"]) or C["text_hi"])
+        elif btn_type == "stop_all":
+            self.stop_all_btn.configure(
+                fg_color=c.get("color",C["btn"]) or C["btn"],
+                text_color=c.get("text_color",C["text"]) or C["text"])
 
     # ── Public update methods ─────────────────────────────────────
 
@@ -1344,12 +1671,21 @@ class HeaderFrame(ctk.CTkFrame):
             text=f"{hh:02d}:{mm:02d}:{ss:02d}")
 
     def update_countdown(self, mm, ss, urgent=False):
-        self.cd_lbl.configure(
-            text=f"{mm:02d}:{ss:02d}",
-            text_color=C["red"] if urgent else C["text"])
+        # Labels now live in the Bits tab — update there
+        try:
+            lbl = self.app.right_panel.bits_section.cd_lbl
+            lbl.configure(
+                text=f"{mm:02d}:{ss:02d}",
+                text_color=C["red"] if urgent else C["text"])
+        except Exception as e:
+            log.warning("ui_header.py:update_countdown: %s", e)
 
     def update_stopwatch(self, mm, ss):
-        self.sw_lbl.configure(text=f"{mm:02d}:{ss:02d}")
+        try:
+            lbl = self.app.right_panel.bits_section.sw_lbl
+            lbl.configure(text=f"{mm:02d}:{ss:02d}")
+        except Exception as e:
+            log.warning("ui_header.py:update_stopwatch: %s", e)
 
     def set_mute_state(self, muted: bool):
         if muted:
@@ -1362,6 +1698,33 @@ class HeaderFrame(ctk.CTkFrame):
                 text="🔇 MUTE",
                 fg_color=c.get("color",C["btn"]) or C["btn"],
                 text_color=c.get("text_color",C["text"]) or C["text"])
+
+    def set_pause_state(self, paused: bool):
+        if paused:
+            self.panic_btn.configure(text="▶ RESUME",
+                                     fg_color=C["green"],
+                                     hover_color=C["green_dim"],
+                                     text_color=C["bg"])
+        else:
+            c = self.app.cfg.get_btn_custom("pause_all", 0)
+            self.panic_btn.configure(
+                text="⏸ PAUSE",
+                fg_color=c.get("color", C["panic"]) or C["panic"],
+                hover_color="#ff0000",
+                text_color=c.get("text_color", C["text_hi"]) or C["text_hi"])
+
+    def set_midi_learn_indicator(self, on: bool):
+        try:
+            if on:
+                self.midi_learn_btn.configure(
+                    text="🎹 LEARN",
+                    fg_color=C["amber"], text_color=C["bg"])
+            else:
+                self.midi_learn_btn.configure(
+                    text="🎹 MIDI",
+                    fg_color=C["btn"], text_color=C["text"])
+        except Exception as e:
+            log.warning("ui_header.py:set_midi_learn_indicator: %s", e)
 
     def flash_red(self):
         self._flash(6)
@@ -1385,7 +1748,8 @@ class HeaderFrame(ctk.CTkFrame):
                 self.panic_btn.configure(fg_color=C["panic"])
             if hasattr(self, "onair_frame"):
                 self.onair_frame.configure(fg_color=C["surface"])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:refresh_theme: %s", e)
             pass
 
 
@@ -1408,7 +1772,7 @@ class MenuBarFrame(ctk.CTkFrame):
     Edit  — Undo, Lock/Unlock Board, Settings
     View  — Opacity submenu
     Tools — Quick Folders submenu, Edit Websites, Discord Settings
-    Help  — About, GitHub link, Open Data Folder
+    Help  — About, Prankcast link, Open Data Folder
     """
 
     HEIGHT = 26
@@ -1579,7 +1943,8 @@ class MenuBarFrame(ctk.CTkFrame):
         m = tk.Menu(self, **self._menu_style())
 
         import webbrowser
-        github_url = "https://github.com/ColdKittyIce/BroadcastBackpack"
+        prankcast_url = self.app.cfg.config.get(
+            "prankcast_url", "https://prankcast.com/icecat")
 
         m.add_command(label=f"ℹ  {APP_NAME}  v{VERSION}",
                       state="disabled")
@@ -1589,8 +1954,8 @@ class MenuBarFrame(ctk.CTkFrame):
         m.add_command(label="🌐  Help Guide in Browser",
                       command=self._open_help_browser)
         m.add_separator()
-        m.add_command(label="🌐  GitHub Repository",
-                      command=lambda: webbrowser.open(github_url))
+        m.add_command(label="🌐  Open Prankcast",
+                      command=lambda: webbrowser.open(prankcast_url))
         m.add_separator()
         m.add_command(label="📂  Open Data Folder",
                       command=self._open_data_dir)
@@ -1721,8 +2086,8 @@ class MiniModeWindow(tk.Toplevel):
     Rows: broadcast | now playing+transport | queue view + mini soundboard | stamp
     """
 
-    W  = 900
-    H  = 420
+    W  = 940
+    H  = 500
 
     def __init__(self, parent, app):
         super().__init__(parent)
@@ -1759,12 +2124,14 @@ class MiniModeWindow(tk.Toplevel):
         bar.pack_propagate(False)
         tk.Label(bar, text=f"  {APP_NAME} — Mini Mode",
                  bg=SRF, fg=C["text_dim"], font=S8).pack(side="left")
-        tk.Button(bar, text="⛶ Expand",
+        _expand_btn = tk.Button(bar, text="⛶ Expand",
                   bg=SRF, fg=C["blue_hi"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0, padx=8,
                   font=S8, cursor="hand2",
-                  command=self._expand).pack(side="right")
+                  command=self._expand)
+        _expand_btn.pack(side="right")
+        add_tooltip(_expand_btn, "Return to the full window")
         for w in (bar, outer):
             w.bind("<ButtonPress-1>", self._drag_start)
             w.bind("<B1-Motion>",     self._drag_move)
@@ -1807,6 +2174,7 @@ class MiniModeWindow(tk.Toplevel):
             padx=10, pady=4, cursor="hand2",
             command=self._toggle_mic_mute)
         self._mic_mute.pack(side="left", padx=(0, 6))
+        add_tooltip(self._mic_mute, "Mute/unmute mic")
 
         mic_vu_f = tk.Frame(r1, bg=BG)
         mic_vu_f.pack(side="left", padx=(0, 6))
@@ -1833,39 +2201,9 @@ class MiniModeWindow(tk.Toplevel):
             width=80, height=14)
         self._mic_sl.pack(anchor="w")
 
-        # ── Row 2: Now Playing + transport + sound VOL ─────────────
+        # ── Row 2: Sound VU + Volume + Stop/Panic ───────────────────
         r2 = tk.Frame(outer, bg=BG)
         r2.pack(fill="x", padx=6, pady=(0, 2))
-
-        np_f = tk.Frame(r2, bg=BG)
-        np_f.pack(side="left", padx=(0, 6))
-        tk.Label(np_f, text="NOW PLAYING", bg=BG,
-                 fg=C["text_dim"], font=S8).pack(anchor="w")
-        self._np = tk.Label(np_f, text="—",
-                             bg=BG, fg=C["text"],
-                             font=S9B, width=22, anchor="w")
-        self._np.pack(anchor="w")
-
-        tp_f = tk.Frame(r2, bg=BG)
-        tp_f.pack(side="left", padx=(0, 8))
-        for sym, cmd in [
-            ("⏮", lambda: self._queue_cmd("prev")),
-            ("▶", lambda: self._queue_cmd("play")),
-            ("⏸", lambda: self._queue_cmd("pause")),
-            ("⏹", lambda: self._queue_cmd("stop")),
-            ("⏭", lambda: self._queue_cmd("next")),
-        ]:
-            tk.Button(tp_f, text=sym,
-                      bg=C["btn"], fg=C["text"],
-                      activebackground=C["btn_hover"],
-                      relief="flat", bd=0,
-                      padx=6, pady=2,
-                      font=("Segoe UI", 11),
-                      cursor="hand2",
-                      command=cmd).pack(side="left", padx=1)
-
-        tk.Frame(r2, bg=C["border"], width=1).pack(
-            side="left", fill="y", padx=6)
 
         snd_vu_f = tk.Frame(r2, bg=BG)
         snd_vu_f.pack(side="left", padx=(0, 4))
@@ -1903,35 +2241,21 @@ class MiniModeWindow(tk.Toplevel):
                   padx=10, pady=4, cursor="hand2",
                   command=self.app.panic).pack(side="left", padx=(0, 4))
 
-        # ── Row 3: Queue view (left) + Mini Soundboard (right) ─────
+        # ── Row 3: Dual deck mini-transport ─────────────────────────
         r3 = tk.Frame(outer, bg=BG)
-        r3.pack(fill="both", expand=True, padx=6, pady=(2, 2))
+        r3.pack(fill="x", padx=6, pady=(0, 2))
 
-        # Queue list panel
-        q_panel = tk.Frame(r3, bg=C["surface"], bd=0)
-        q_panel.pack(side="left", fill="both",
-                     expand=False, padx=(0, 6))
-        q_panel.configure(width=200)
-        q_panel.pack_propagate(False)
+        self._deck_a_widgets = self._build_deck_mini(r3, self.app.mixer.deck_a)
+        tk.Frame(r3, bg=C["border"], width=1).pack(
+            side="left", fill="y", padx=6)
+        self._deck_b_widgets = self._build_deck_mini(r3, self.app.mixer.deck_b)
 
-        tk.Label(q_panel, text="QUEUE", bg=C["surface"],
-                 fg=C["text_dim"], font=S8).pack(anchor="w", padx=4, pady=(3,0))
+        # ── Row 4: Mini Soundboard (full width) ─────────────────────
+        r4 = tk.Frame(outer, bg=BG)
+        r4.pack(fill="both", expand=True, padx=6, pady=(2, 2))
 
-        self._q_listbox = tk.Listbox(
-            q_panel,
-            bg=C["elevated"], fg=C["text"],
-            selectbackground=C["blue_mid"],
-            selectforeground=C["text_hi"],
-            activestyle="none",
-            relief="flat", bd=0,
-            font=("Segoe UI", 11),
-            highlightthickness=0)
-        self._q_listbox.pack(fill="both", expand=True, padx=4, pady=(2, 4))
-        self._q_listbox.bind("<Double-Button-1>", self._q_jump)
-
-        # Mini Soundboard panel
-        sb_panel = tk.Frame(r3, bg=BG)
-        sb_panel.pack(side="left", fill="both", expand=True)
+        sb_panel = tk.Frame(r4, bg=BG)
+        sb_panel.pack(fill="both", expand=True)
 
         # Bank tab bar
         self._mini_tab_bar = tk.Frame(sb_panel, bg=BG, height=22)
@@ -1944,12 +2268,12 @@ class MiniModeWindow(tk.Toplevel):
 
         self._build_mini_soundboard()
 
-        # ── Row 4: Stamp bar ───────────────────────────────────────
-        r4 = tk.Frame(outer, bg=BG)
-        r4.pack(fill="x", padx=6, pady=(0, 4))
+        # ── Row 5: Stamp bar ───────────────────────────────────────
+        r5 = tk.Frame(outer, bg=BG)
+        r5.pack(fill="x", padx=6, pady=(0, 4))
 
         self._ts_entry = tk.Entry(
-            r4, bg=C["surface"], fg=C["text"],
+            r5, bg=C["surface"], fg=C["text"],
             insertbackground=C["text"],
             relief="flat", font=("Segoe UI", 11), width=34)
         self._ts_entry.pack(side="left", padx=(0, 4), ipady=3, ipadx=4)
@@ -1959,7 +2283,7 @@ class MiniModeWindow(tk.Toplevel):
         self._ts_entry.bind("<FocusOut>", self._ts_focus_out)
         self._ts_entry.bind("<Return>",   lambda e: self._do_stamp())
 
-        tk.Button(r4, text="📌 Stamp",
+        tk.Button(r5, text="📌 Stamp",
                   bg=C["btn"], fg=C["amber_hi"],
                   activebackground=C["btn_hover"],
                   relief="flat", bd=0,
@@ -1968,14 +2292,81 @@ class MiniModeWindow(tk.Toplevel):
                   command=self._do_stamp).pack(side="left")
 
         # Bind drag to rows only; protect sliders
-        self._bind_drag_rows(r1, r2, r4)
+        self._bind_drag_rows(r1, r2, r5)
         def _no_drag(e): return "break"
         for sl in (self._mic_sl, self._vol_sl):
             try:
                 sl.bind("<ButtonPress-1>", _no_drag, add=True)
                 sl.bind("<B1-Motion>",     _no_drag, add=True)
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_build: %s", e)
                 pass
+
+    def _build_deck_mini(self, parent, deck):
+        """Builds one deck's compact transport panel (track label,
+        elapsed/duration, ⏮ ▶⏸ ⏹ ⏭) and returns the widgets that
+        need live updates in _tick, keyed for _update_deck_mini."""
+        BG = C["bg2"]
+        accent = deck._accent
+        panel = tk.Frame(parent, bg=BG)
+        panel.pack(side="left", fill="x", expand=True, padx=2)
+
+        hdr = tk.Frame(panel, bg=BG)
+        hdr.pack(fill="x", anchor="w")
+        tk.Label(hdr, text=f"DECK {deck.label}", bg=BG,
+                 fg=accent, font=("Segoe UI", 11, "bold")
+                 ).pack(side="left")
+        time_lbl = tk.Label(hdr, text="--:-- / --:--", bg=BG,
+                             fg=C["text_dim"], font=("Segoe UI", 9))
+        time_lbl.pack(side="right")
+
+        track_lbl = tk.Label(panel, text="No track loaded",
+                              bg=BG, fg=C["text"],
+                              font=("Segoe UI", 10), anchor="w",
+                              width=22)
+        track_lbl.pack(fill="x", anchor="w")
+
+        tp_f = tk.Frame(panel, bg=BG)
+        tp_f.pack(anchor="w", pady=(2, 0))
+
+        prev_btn = tk.Button(tp_f, text="⏮",
+                  bg=C["btn"], fg=C["text"],
+                  activebackground=C["btn_hover"],
+                  relief="flat", bd=0, padx=6, pady=2,
+                  font=("Segoe UI", 11), cursor="hand2",
+                  command=deck._prev)
+        prev_btn.pack(side="left", padx=1)
+        add_tooltip(prev_btn, f"Deck {deck.label}: previous track")
+
+        play_btn = tk.Button(tp_f, text="▶",
+                  bg=C["green_dim"], fg=C["text_hi"],
+                  activebackground=C["green"],
+                  relief="flat", bd=0, padx=6, pady=2,
+                  font=("Segoe UI", 11), cursor="hand2",
+                  command=deck._play_pause)
+        play_btn.pack(side="left", padx=1)
+        add_tooltip(play_btn, f"Deck {deck.label}: play/pause")
+
+        stop_btn = tk.Button(tp_f, text="⏹",
+                  bg=C["btn"], fg=C["text"],
+                  activebackground=C["btn_hover"],
+                  relief="flat", bd=0, padx=6, pady=2,
+                  font=("Segoe UI", 11), cursor="hand2",
+                  command=deck._stop)
+        stop_btn.pack(side="left", padx=1)
+        add_tooltip(stop_btn, f"Deck {deck.label}: stop")
+
+        next_btn = tk.Button(tp_f, text="⏭",
+                  bg=C["btn"], fg=C["text"],
+                  activebackground=C["btn_hover"],
+                  relief="flat", bd=0, padx=6, pady=2,
+                  font=("Segoe UI", 11), cursor="hand2",
+                  command=deck._next)
+        next_btn.pack(side="left", padx=1)
+        add_tooltip(next_btn, f"Deck {deck.label}: next track")
+
+        return {"track_lbl": track_lbl, "time_lbl": time_lbl,
+                "play_btn": play_btn}
 
     # ── Mini Soundboard ───────────────────────────────────────────
 
@@ -2075,7 +2466,8 @@ class MiniModeWindow(tk.Toplevel):
                 sb._btn.configure(
                     text=f"{dot}{disp}",
                     wraplength=0)  # no wrap — single line
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_build_mini_soundboard: %s", e)
                 pass
 
             # Tooltip showing full label
@@ -2088,10 +2480,11 @@ class MiniModeWindow(tk.Toplevel):
         inner.update_idletasks()
         canvas.configure(scrollregion=canvas.bbox("all"))
 
-        # Mouse wheel scrolling
+        # Mouse wheel scrolling — scoped to canvas only, not the whole app
         def _wheel(e):
             canvas.yview_scroll(int(-1*(e.delta/120)), "units")
-        canvas.bind_all("<MouseWheel>", _wheel)
+        canvas.bind("<MouseWheel>", _wheel)
+        inner.bind("<MouseWheel>", _wheel)
 
     def _mini_tooltip(self, widget, text: str):
         """Attach a hover tooltip showing the full label."""
@@ -2125,31 +2518,39 @@ class MiniModeWindow(tk.Toplevel):
         self._mini_bank = idx
         self._build_mini_soundboard()
 
-    # ── Queue helpers ─────────────────────────────────────────────
+    # ── Dual-deck mini transport ────────────────────────────────────
 
-    def _q_jump(self, e):
-        """Double-click a queue item to jump to it."""
+    def _update_deck_mini(self, deck, widgets):
+        """Refresh one deck's compact transport panel — track label,
+        elapsed/duration, and the play/pause button's icon+color."""
         try:
-            sel = self._q_listbox.curselection()
-            if sel:
-                self.app.soundboard.queue._play_track(sel[0])
-        except Exception:
-            pass
+            if deck._cur_idx >= 0 and deck._cur_idx < len(deck.pl):
+                label = deck.pl[deck._cur_idx]["label"]
+            else:
+                label = "No track loaded"
+            widgets["track_lbl"].configure(text=label[:26])
 
-    def _refresh_queue(self):
-        """Update the queue listbox to reflect current state."""
-        try:
-            q   = self.app.soundboard.queue
-            cur = q._current_idx
-            items = q._queue
-            self._q_listbox.delete(0, "end")
-            for i, (_, _, label) in enumerate(items):
-                prefix = "▶ " if i == cur else "   "
-                self._q_listbox.insert("end", f"{prefix}{label}")
-            if 0 <= cur < len(items):
-                self._q_listbox.see(cur)
-        except Exception:
-            pass
+            if deck._playing:
+                elapsed = time.monotonic() - deck._play_start
+            else:
+                elapsed = deck._paused_pos
+            dur = deck._cur_dur
+            def _fmt(s):
+                s = max(0, int(s))
+                return f"{s // 60}:{s % 60:02d}"
+            if dur > 0:
+                widgets["time_lbl"].configure(text=f"{_fmt(elapsed)} / {_fmt(dur)}")
+            else:
+                widgets["time_lbl"].configure(text="--:-- / --:--")
+
+            if deck._playing:
+                widgets["play_btn"].configure(
+                    text="⏸", bg=C["amber"], fg=C["bg"])
+            else:
+                widgets["play_btn"].configure(
+                    text="▶", bg=C["green_dim"], fg=C["text_hi"])
+        except Exception as e:
+            log.warning("ui_header.py:_update_deck_mini: %s", e)
 
     # ── Existing helpers (unchanged) ──────────────────────────────
 
@@ -2158,20 +2559,9 @@ class MiniModeWindow(tk.Toplevel):
             muted = self.app.mic.toggle_mute()
             self.update_mute(muted)
             self.app.header.mic_panel._update_mute_btn(muted)
-        except Exception:
-            pass
-
-    def _queue_cmd(self, cmd):
-        try:
-            q = self.app.soundboard.queue
-            {"prev":  q._prev,
-             "play":  q._play_pause,
-             "pause": q._play_pause,
-             "stop":  q._stop,
-             "next":  q._next}[cmd]()
         except Exception as e:
-            import logging; logging.getLogger(__name__
-                ).warning(f"mini queue cmd {cmd}: {e}")
+            log.warning("ui_header.py:_toggle_mic_mute: %s", e)
+            pass
 
     def _ts_focus_in(self, e):
         if self._ts_entry.get() == "note...":
@@ -2188,14 +2578,16 @@ class MiniModeWindow(tk.Toplevel):
         note = "" if raw == "note..." else raw
         try:
             self.app.right_panel.session_log._do_stamp_from(note)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_do_stamp: %s", e)
             try:
                 sl = self.app.right_panel.session_log
                 from datetime import datetime as _dt
                 wall = _dt.now().strftime("%b %d %H:%M:%S")
                 text = f"📌 {note}" if note else "📌"
                 sl._write([(f"[{wall}] ", "ts"), (text, "stamp")])
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_do_stamp: %s", e)
                 pass
         self._ts_entry.delete(0, "end")
         self._ts_entry.insert(0, "note...")
@@ -2224,7 +2616,8 @@ class MiniModeWindow(tk.Toplevel):
                     text="🔴 MUTED" if muted else "🎙 LIVE",
                     bg=C["red_dim"] if muted else C["green"],
                     fg=C["text_hi"] if muted else C["bg"])
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_tick: %s", e)
                 pass
 
             try:
@@ -2233,7 +2626,8 @@ class MiniModeWindow(tk.Toplevel):
                        C["amber"] if lv > 0.45 else C["green"])
                 self._mic_vu_c.coords(self._mic_vu_bar, 0, 0, int(80*lv), 10)
                 self._mic_vu_c.itemconfig(self._mic_vu_bar, fill=col)
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_tick: %s", e)
                 pass
 
             try:
@@ -2242,38 +2636,36 @@ class MiniModeWindow(tk.Toplevel):
                        C["amber"] if lv > 0.45 else C["green"])
                 self._snd_vu_c.coords(self._snd_vu_bar, 0, 0, int(80*lv), 10)
                 self._snd_vu_c.itemconfig(self._snd_vu_bar, fill=col)
-            except Exception:
+            except Exception as e:
+                log.warning("ui_header.py:_tick: %s", e)
                 pass
-
-            np = self.app.audio.get_now_playing()
-            if np:
-                _, info = np
-                self._np.configure(
-                    text=info.get("label","")[:24], fg=C["text"])
-            else:
-                self._np.configure(text="—", fg=C["text_dim"])
 
             try: self._vol_var.set(self.app.audio.master_vol)
             except Exception: pass
 
-            self._refresh_queue()
+            self._update_deck_mini(self.app.mixer.deck_a, self._deck_a_widgets)
+            self._update_deck_mini(self.app.mixer.deck_b, self._deck_b_widgets)
 
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:_tick: %s", e)
             pass
         if self.winfo_exists():
             self._tick_job = self.after(200, self._tick)
 
     # ── Drag + expand ─────────────────────────────────────────────
 
-    def _expand(self):
+    def close(self):
+        """Stop the tick loop. Called from every path that tears this
+        window down — clicking Expand, a hotkey, or a MIDI trigger —
+        so a pending tick can never fire against already-destroyed
+        widgets, regardless of how Mini Mode was exited."""
         if self._tick_job:
             try: self.after_cancel(self._tick_job)
             except Exception: pass
-        # Clean up bind_all for mouse wheel
-        try:
-            self.unbind_all("<MouseWheel>")
-        except Exception:
-            pass
+            self._tick_job = None
+
+    def _expand(self):
+        self.close()
         self.app.toggle_mini_mode()
 
     def _drag_start(self, e):
@@ -2295,6 +2687,7 @@ class MiniModeWindow(tk.Toplevel):
                 text="🔴 MUTED" if muted else "🎙 LIVE",
                 bg=C["red_dim"] if muted else C["green"],
                 fg=C["text_hi"] if muted else C["bg"])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_header.py:update_mute: %s", e)
             pass
 

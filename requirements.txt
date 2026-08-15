@@ -12,8 +12,13 @@ keyboard>=0.13.5
 pyperclip>=1.8.2
 pycaw>=20230407
 comtypes>=1.2.0
+mido>=1.3.0
+pyloudnorm>=0.1.1
 
 # ── Experimental build additions ──────────────────────────────
 lameenc>=1.3.1
 pandas>=2.0.0
 pytz>=2023.3
+
+# ── Prankcast chat window (pinned webview, own process) ────────
+pywebview>=5.0

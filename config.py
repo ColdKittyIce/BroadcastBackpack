@@ -1,9 +1,7 @@
 """
-config.py — Broadcast Backpack v6.0.0
-All-in-one broadcast production tool.
-
-Handles app constants, colour themes, default config values,
-and the ConfigManager persistence layer.
+config.py — IceCat Show Companion v4.1.0
+Clean-slate rewrite. Handles all app constants, colour themes,
+default config values, and the ConfigManager persistence layer.
 """
 
 import json, shutil, copy, os
@@ -11,13 +9,32 @@ from pathlib import Path
 from datetime import datetime
 
 # ── Version ──────────────────────────────────────────────────────
-VERSION       = "6.0.0"
+VERSION       = "6.0.1"
 APP_NAME      = "Broadcast Backpack"
+SHOW_NAME     = "The Chill With IceCat"
+PRANKCAST_URL = "https://prankcast.com/icecat"
+STREAM_HOST   = "broadcast.dialtribe.com"
+STREAM_PORT   = 80
 
 # ── Paths ─────────────────────────────────────────────────────────
 BASE_DIR      = Path(__file__).parent
 ASSET_DIR     = BASE_DIR / "assets"
+_OLD_DATA_DIR = Path.home() / "IceCatCompanion_v4_1"   # pre-rebrand name
 DATA_DIR      = Path.home() / "BroadcastBackpack"
+
+def _migrate_data_dir():
+    """One-time move from the pre-rebrand folder name to the current
+    one, preserving config/logs/recordings/sessions for existing
+    installs. Safe to call on every startup — a no-op once migrated,
+    and never overwrites an existing BroadcastBackpack folder."""
+    try:
+        if _OLD_DATA_DIR.exists() and not DATA_DIR.exists():
+            _OLD_DATA_DIR.rename(DATA_DIR)
+    except Exception:
+        pass  # worst case, a fresh DATA_DIR gets created below as usual
+
+_migrate_data_dir()
+
 CONFIG_FILE   = DATA_DIR / "config.json"
 SESSION_DIR   = DATA_DIR / "sessions"
 RECORDING_DIR = DATA_DIR / "recordings"
@@ -25,180 +42,109 @@ AUTOSAVE_DIR  = DATA_DIR / "autosave"
 LOG_DIR       = DATA_DIR / "logs"
 ANALYTICS_DIR = DATA_DIR / "analytics"
 MARKERS_DIR   = DATA_DIR / "markers"
+QUEUE_STATE_FILE = DATA_DIR / "queue_state.json"
 
-# Legacy paths for migration
-LEGACY_DATA_DIRS = [
-    Path.home() / "IceCatCompanion_v4_1",
-    Path.home() / "IceCatCompanion_v4",
-    Path.home() / "IceCatCompanion",
-]
-
-
-# ═══════════════════════════════════════════════════════════════════
-# SIMPLIFIED COLOR SYSTEM
-# ═══════════════════════════════════════════════════════════════════
-#
-# 12 semantic keys — each theme defines these core colors.
-# Derived colors (hover states, text-on-color) are computed automatically.
-#
-# Core Keys:
-#   bg        — Main window background
-#   bg2       — Secondary panels, sidebars, header
-#   surface   — Cards, content areas, inputs
-#   border    — All borders
-#   accent    — Primary brand color (interactive elements)
-#   accent2   — Secondary accent (highlights, warnings)
-#   text      — Primary text
-#   text_muted — Secondary/dim text
-#   success   — Green (go, online, good)
-#   danger    — Red (stop, error, panic)
-#   warning   — Warning states (amber)
-#   neutral   — Unassigned/default buttons
-#
-
-def luminance(hex_color: str) -> float:
-    """Calculate relative luminance of a color (0-1)."""
-    h = hex_color.lstrip("#")
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255
-
-
-def text_for_bg(hex_color: str) -> str:
-    """Return black or white text based on background luminance."""
-    return "#000000" if luminance(hex_color) > 0.5 else "#ffffff"
-
-
-def lighten(hex_col: str, amount: float = 0.15) -> str:
-    """Lighten a color by mixing with white."""
-    h = hex_col.lstrip("#")
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    r = min(255, int(r + (255 - r) * amount))
-    g = min(255, int(g + (255 - g) * amount))
-    b = min(255, int(b + (255 - b) * amount))
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def darken(hex_col: str, amount: float = 0.15) -> str:
-    """Darken a color by mixing with black."""
-    h = hex_col.lstrip("#")
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    r = max(0, int(r * (1 - amount)))
-    g = max(0, int(g * (1 - amount)))
-    b = max(0, int(b * (1 - amount)))
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def derive_palette(base: dict) -> dict:
-    """
-    Given a base theme with 12 core keys, derive all additional
-    colors needed by the UI (hover states, text-on-color, etc).
-    """
-    p = dict(base)
-    
-    # Detect if dark or light theme
-    is_dark = luminance(p["bg"]) < 0.5
-    
-    # Hover states
-    if is_dark:
-        p["surface_hover"] = lighten(p["surface"], 0.1)
-        p["accent_hover"]  = lighten(p["accent"], 0.15)
-        p["accent2_hover"] = lighten(p["accent2"], 0.15)
-        p["btn_hover"]     = lighten(p["neutral"], 0.1)
-    else:
-        p["surface_hover"] = darken(p["surface"], 0.08)
-        p["accent_hover"]  = darken(p["accent"], 0.12)
-        p["accent2_hover"] = darken(p["accent2"], 0.12)
-        p["btn_hover"]     = darken(p["neutral"], 0.08)
-    
-    # Text colors for colored backgrounds (auto black/white)
-    p["text_on_accent"]  = text_for_bg(p["accent"])
-    p["text_on_accent2"] = text_for_bg(p["accent2"])
-    p["text_on_success"] = text_for_bg(p["success"])
-    p["text_on_danger"]  = text_for_bg(p["danger"])
-    p["text_on_warning"] = text_for_bg(p["warning"])
-    p["text_on_neutral"] = text_for_bg(p["neutral"])
-    
-    # Highlight text (bright for dark themes, dark for light themes)
-    p["text_hi"] = "#ffffff" if is_dark else "#000000"
-    
-    # Border highlight (slightly more visible than border)
-    p["border_hi"] = lighten(p["border"], 0.2) if is_dark else darken(p["border"], 0.2)
-    
-    # Elevated surface (for raised elements)
-    p["elevated"] = lighten(p["surface"], 0.08) if is_dark else darken(p["surface"], 0.03)
-    
-    # Pinned row (subtle tint)
-    p["pinned"] = lighten(p["bg"], 0.05) if is_dark else "#e8f0e8"
-    
-    # Panic (always bright red)
-    p["panic"] = "#cc0000"
-    
-    # Gold (for gold moments)
-    p["gold"] = "#ffd700" if is_dark else "#c09000"
-    
-    # Shine/shadow for 3D effects
-    p["shine"]  = lighten(p["border"], 0.3) if is_dark else "#ffffff"
-    p["shadow"] = darken(p["bg"], 0.3) if is_dark else "#808080"
-    
-    # Success/danger dim variants
-    p["success_dim"] = darken(p["success"], 0.4)
-    p["danger_dim"]  = darken(p["danger"], 0.4)
-    
-    # Legacy compatibility aliases
-    p["btn"]        = p["neutral"]
-    p["blue"]       = darken(p["accent"], 0.2)
-    p["blue_mid"]   = p["accent"]
-    p["blue_light"] = lighten(p["accent"], 0.2)
-    p["blue_hi"]    = lighten(p["accent"], 0.35)
-    p["amber"]      = p["accent2"]
-    p["amber_hi"]   = p["accent2_hover"]
-    p["red"]        = p["danger"]
-    p["red_dim"]    = p["danger_dim"]
-    p["green"]      = p["success"]
-    p["green_dim"]  = p["success_dim"]
-    p["text_dim"]   = p["text_muted"]
-    
-    return p
-
-
-# ── Base Themes (12 core keys each) ───────────────────────────────
-
-THEMES_BASE = {
+# ── Colour themes ─────────────────────────────────────────────────
+THEMES = {
+    "Classic": {
+        # True Windows default — light gray system look
+        "bg":         "#F0F0F0",      # Standard Windows light gray
+        "bg2":        "#E8E8E8",      # Slightly darker for secondary panels
+        "surface":    "#FFFFFF",      # White content areas
+        "elevated":   "#FAFAFA",      # Raised surfaces
+        "border":     "#A0A0A0",      # Standard gray border
+        "border_hi":  "#808080",      # Darker border for emphasis
+        "blue":       "#0066CC",      # Windows link blue
+        "blue_mid":   "#0078D4",      # Windows accent blue
+        "blue_light": "#3399FF",      # Light accent
+        "blue_hi":    "#66B3FF",      # Highlight accent
+        "amber":      "#E67E00",      # Orange accent
+        "amber_hi":   "#FF9933",      # Orange highlight
+        "text":       "#000000",      # Black text
+        "text_dim":   "#606060",      # Gray text
+        "text_hi":    "#000000",      # Highlighted text (black)
+        "red":        "#D02020",      # Error/stop red
+        "red_dim":    "#A01010",      # Dim red
+        "green":      "#208020",      # Success green
+        "green_dim":  "#105010",      # Dim green
+        "gold":       "#C09000",      # Gold accent
+        "panic":      "#CC0000",      # Panic red
+        "neutral":    "#D4D4D4",      # Neutral button face
+        "btn":        "#E1E1E1",      # Button background
+        "btn_hover":  "#CCCCCC",      # Button hover
+        "pinned":     "#D8E8D8",      # Pinned area (subtle green tint)
+        "shine":      "#FFFFFF",      # Highlight shine
+        "shadow":     "#808080",      # Shadow
+    },
+    "Slate Broadcast": {
+        # Medium charcoal with clear panel separation
+        "bg":         "#1e2024",      # Darkest — main window frame
+        "bg2":        "#282c32",      # Panel backgrounds (noticeably lighter)
+        "surface":    "#32363c",      # Content areas (clear separation)
+        "elevated":   "#3c4248",      # Hover/raised surfaces
+        "border":     "#4a5058",      # Panel borders (more visible)
+        "border_hi":  "#5a6268",      # Highlighted borders
+        "blue":       "#2c5f8a",      # Accent dark
+        "blue_mid":   "#4080aa",      # Accent mid
+        "blue_light": "#5a9ec0",      # Accent light
+        "blue_hi":    "#7dbdd8",      # Accent highlight
+        "amber":      "#d4944a",      # Secondary accent
+        "amber_hi":   "#e8b06a",      # Secondary highlight
+        "text":       "#e8ecf0",      # Primary text (brighter)
+        "text_dim":   "#8a9099",      # Dimmed text
+        "text_hi":    "#ffffff",      # Highlighted text
+        "red":        "#c75050",      # Error/stop
+        "red_dim":    "#7a2828",      # Dim red
+        "green":      "#4aaa6a",      # Success/go
+        "green_dim":  "#286a40",      # Dim green
+        "gold":       "#d4aa40",      # Gold accent
+        "panic":      "#c03030",      # Panic red
+        "neutral":    "#3c4248",      # Neutral
+        "btn":        "#3a4046",      # Button background (distinct from bg2)
+        "btn_hover":  "#4a5258",      # Button hover
+        "pinned":     "#2a3a2a",      # Pinned area
+        "shine":      "#5a6268",      # Highlight shine
+        "shadow":     "#14161a",      # Shadow
+    },
     "Darkmode Blue": {
         "bg":         "#060b14",
         "bg2":        "#0a1220",
         "surface":    "#0e1a2e",
+        "elevated":   "#132238",
         "border":     "#1a2e4a",
-        "accent":     "#2a55a8",      # Primary blue
-        "accent2":    "#f0a020",      # Amber
+        "border_hi":  "#1e3a5f",
+        "blue":       "#1c3d78",
+        "blue_mid":   "#2a55a8",
+        "blue_light": "#4070c8",
+        "blue_hi":    "#5585d5",
+        "amber":      "#f0a020",
+        "amber_hi":   "#ffbb40",
         "text":       "#c8d8f0",
-        "text_muted": "#4a6688",
-        "success":    "#20b85a",
-        "danger":     "#e02233",
-        "warning":    "#f0a020",
-        "neutral":    "#0e1c30",
-    },
-    "Classic Light": {
-        "bg":         "#f0f0f0",
-        "bg2":        "#e4e4e4",
-        "surface":    "#ffffff",
-        "border":     "#a0a0a0",
-        "accent":     "#0078d4",      # Windows blue
-        "accent2":    "#e67e00",      # Orange
-        "text":       "#1a1a1a",
-        "text_muted": "#606060",
-        "success":    "#107c10",
-        "danger":     "#c42b1c",
-        "warning":    "#d48806",
-        "neutral":    "#e1e1e1",
+        "text_dim":   "#4a6688",
+        "text_hi":    "#e8f0ff",
+        "red":        "#e02233",
+        "red_dim":    "#881122",
+        "green":      "#20b85a",
+        "green_dim":  "#126835",
+        "gold":       "#ffd700",
+        "panic":      "#cc0000",
+        "neutral":    "#112030",
+        "btn":        "#0e1c30",
+        "btn_hover":  "#162840",
+        "pinned":     "#1a2e00",
+        "shine":      "#1e3a5f",
+        "shadow":     "#040810",
     },
 }
 
-# Full derived themes
-THEMES = {name: derive_palette(base) for name, base in THEMES_BASE.items()}
-
-
-# ── Font scale ────────────────────────────────────────────────────
+# ── Font scale — used across all UI files ────────────────────────
+# Import these instead of hardcoding sizes everywhere.
+# F_SM  = small labels, timestamps, hints      (9pt)
+# F_MD  = body text, buttons, log entries      (10pt)
+# F_LG  = important buttons, section content   (11pt bold)
+# F_HDR = section headers, primary labels      (13pt bold)
+# F_MONO_SM = monospace small (timers, code)   (10pt)
+# F_MONO_LG = monospace large (live timer)     (18pt bold)
 F_SM      = ("Segoe UI", 9)
 F_SM_B    = ("Segoe UI", 9,  "bold")
 F_MD      = ("Segoe UI", 10)
@@ -209,10 +155,7 @@ F_HDR     = ("Segoe UI", 13, "bold")
 F_MONO_SM = ("Courier New", 10)
 F_MONO_MD = ("Courier New", 14, "bold")
 F_MONO_LG = ("Courier New", 18, "bold")
-
-# Active color dict — updated by apply_theme()
-C: dict = dict(THEMES["Darkmode Blue"])
-
+C: dict = dict(THEMES["Classic"])
 
 # ── FX defaults ───────────────────────────────────────────────────
 DEFAULT_FX = {
@@ -253,26 +196,24 @@ def _slot(i: int, pinned=False) -> dict:
         "file":       "",
         "color":      "",
         "text_color": "",
-        "volume":     1.0,
         "loop":       False,
+        "overlap":    False,
+        "hotkey":     "",
         "fx":         copy.deepcopy(DEFAULT_FX),
     }
 
 
-def _default_slots(pinned: int, groups: list) -> list:
-    total = pinned + sum(g["rows"] * g["cols"] for g in groups)
-    return [_slot(i, pinned=(i < pinned)) for i in range(total)]
+def _total_slots(groups: list) -> int:
+    return sum(g.get("rows", 2) * g.get("cols", 8) for g in groups)
 
-
-DEFAULT_BITS = [
-    {"text": "Add your show bits here", "done": False},
-]
 
 DEFAULT_CHECKLIST = [
-    {"label": "Audio devices configured", "done": False},
-    {"label": "Stream settings verified", "done": False},
-    {"label": "Soundboard loaded",        "done": False},
-    {"label": "Queue populated",          "done": False},
+    {"label": "OBS running",              "done": False},
+    {"label": "Voicemeeter routing OK",   "done": False},
+    {"label": "Rocket Broadcaster ready", "done": False},
+    {"label": "Mixxx loaded",             "done": False},
+    {"label": "MicroSIP connected",       "done": False},
+    {"label": "Discord announced",        "done": False},
 ]
 
 DEFAULT_CONFIG = {
@@ -286,14 +227,16 @@ DEFAULT_CONFIG = {
     "opacity":              1.0,
     "font_size":            11,
 
-    # Visual — default to Darkmode Blue
-    "color_theme":          "Darkmode Blue",
-    "bg_color":             "#060b14",
+    # Visual
+    "color_theme":          "Classic",
+    "bg_color":             "#F0F0F0",
 
     # Show profile
-    "show_name":            "My Show",
+    "show_name":            "The Chill With IceCat",
     "episode_number":       1,
-    "title_template":       "Episode {n} — {date}",
+    "title_template":       "The Chill Episode {n} — {date}",
+    "prankcast_url":        PRANKCAST_URL,
+    "prankcast_username":   "icecat",
 
     # Audio
     "audio_output_device":  "Default (System)",
@@ -314,14 +257,14 @@ DEFAULT_CONFIG = {
     "music_bank_name":      "Music",
 
     # Playback modes
-    "touch_play_mode":      False,
-    "automix_enabled":      False,
-    "automix_crossfade_sec": 3,
+    "touch_play_mode":      False,   # Single click = play, click again = stop
+    "automix_enabled":      False,   # Auto-crossfade between queue tracks
+    "automix_crossfade_sec": 3,      # Crossfade duration in seconds
 
     # Independent volumes
-    "board_volume":         1.0,
-    "queue_volume":         1.0,
-    "board_gain_db":        0,
+    "board_volume":         1.0,     # Soundboard FX volume (0.0 - 1.0)
+    "queue_volume":         1.0,     # Queue/music volume (0.0 - 1.0)
+    "board_gain_db":        0,       # Soundboard gain boost/cut in dB (-60 to +12, 0=unity)
 
     # Hotkeys
     "hotkeys": {
@@ -336,6 +279,48 @@ DEFAULT_CONFIG = {
     # Mic
     "mic_input_device":     "Default (System)",
     "mic_duck_level":       0.3,
+
+    # Whether the person routes audio through Voicemeeter (or a similar
+    # virtual mixer) or directly — drives which guidance text shows for
+    # each device picker in the Audio Routing panel. Doesn't change any
+    # actual behavior by itself, just which help text is shown.
+    "audio_setup_mode":     "voicemeeter",   # "voicemeeter" | "direct"
+
+    # Mic processing — real-time NoiseGate/Compressor/Limiter chain,
+    # plus optional live Pitch and Reverb.
+    # Off by default: nothing changes until this is explicitly enabled
+    # and an output device (a VB-Cable input) is selected.
+    "mic_processing": {
+        "enabled":         False,
+        "preset":          "broadcast",   # gentle / broadcast / aggressive
+        "output_device":   "",            # e.g. "CABLE-B" — substring match
+        "pitch_semitones": 0.0,           # -12 to +12, 0 = unaffected
+        "reverb_amount":   0.0,           # 0.0-1.0 wet mix, 0 = unaffected
+    },
+
+    # Auto sound leveling — LUFS-based loudness analysis for soundboard
+    # and queue/deck audio, so everything plays back at a consistent
+    # perceived volume regardless of how it was originally mixed.
+    "auto_loudness_enabled":  True,
+    "loudness_target_lufs":   -16.0,
+    "loudness_cache":         {},   # file path -> {lufs, gain_db, gain_mult}
+
+    # MIDI controller (e.g. Akai APC Mini MK2)
+    "midi_enabled":         False,
+    "midi_input_device":    "",
+    "midi_output_device":   "",   # "" = same as input (typical for class-compliant devices)
+    "midi_grid_mirror_soundboard": True,  # uncheck to use the grid as fully custom buttons instead
+    "midi_mappings": {
+        # action_id -> {"type": "note"|"cc", "number": int}
+        # Soundboard grid pads are handled separately (they mirror
+        # whatever bank is currently shown), not stored here.
+    },
+    # Fixed pad -> exact soundboard slot bindings, used only when grid
+    # mirror is OFF. Each entry: {"note": int, "bank": int, "slot": int,
+    # "on_color": str, "off_color": str, "blink_speed": str}. Unlike
+    # mirror mode, these always trigger the same slot regardless of
+    # which bank is currently shown on screen.
+    "midi_slot_mappings": [],
 
     # Notes
     "note_tabs":            ["Show Notes", "Premises & Ideas"],
@@ -352,174 +337,225 @@ DEFAULT_CONFIG = {
 
     # Websites
     "websites": [
-        {"label": "Website 1", "url": "", "color": "", "text_color": ""},
-        {"label": "Website 2", "url": "", "color": "", "text_color": ""},
-        {"label": "Website 3", "url": "", "color": "", "text_color": ""},
+        {"label": "Prankcast",  "url": "https://prankcast.com/icecat"},
+        {"label": "Radio.co",   "url": "https://radio.co"},
+        {"label": "TuneIn",     "url": "https://tunein.com"},
     ],
 
-    # Integrations
-    "discord_enabled":      False,
+    # Discord
     "discord_webhook":      "",
-    "discord_message":      "We're live!",
+    "discord_message":      "🧊 IceCat is LIVE on Prankcast! {url}",
+    "discord_enabled":      False,
+
+    # Snippets (kept for copy-paste blocks)
+    "snippets": [
+        {"label": "Prankcast Link", "text": "https://prankcast.com/icecat"},
+        {"label": "Patreon",        "text": "Support the show: https://patreon.com/icecat"},
+    ],
+
+    # Browser preference
     "browser_preference":   "",
 
-    # Streaming
-    "stream_host":          "",
-    "stream_port":          80,
-    "stream_mount":         "",
-    "stream_user":          "source",
-    "stream_pass":          "",
-    "stream_device":        "",
-    "stream_bitrate":       128,
+    # Session
+    "timestamp_format":     "%H:%M:%S",
+    "session_folder":       str(SESSION_DIR),
+
+    # Recorder FX
+    "recorder_fx_settings": copy.deepcopy(DEFAULT_RECORDER_FX),
+
+    # Button customisation {type:index → {color, text_color, label}}
+    "button_custom":        {},
+
+    # Soundboard data — starts with 508 slots for new configs; grows automatically
+    # (see _migrate) up to audio.SOUNDBOARD_MAX_SLOTS (4092) as banks require.
+    # Channels 4092-4095 are reserved for FX/recorder/queue/Deck B.
+    "soundboard":   [_slot(i) for i in range(508)],
+    "pinned_slots": [_slot(i, pinned=True) for i in range(10)],
+
+    # ── Soundboard appearance ────────────────────────────────────
+    "playing_btn_color":        "",          # "" = auto-lighten
+    "playing_btn_blink":        False,
+    "playing_btn_blink_rate":   "medium",    # slow / medium / fast
+    "bank_tab_highlight_color": "#0078d4",
+    "bank_tab_highlight_bg":    "",          # "" = auto
+    "nowplaying_flash_secs":    30,
+    "custom_theme":             {},
+
+    # ── Experimental features ─────────────────────────────────────
+    # Icecast streaming
+    "stream_host":           "broadcast.dialtribe.com",
+    "stream_port":           80,
+    "stream_mount":          "/live",
+    "stream_user":           "source",
+    "stream_password":       "",
+    "stream_bitrate":        128,
+    "stream_samplerate":     44100,
+    "stream_audio_device":   "default",
     "stream_auto_reconnect": True,
-    "stream_max_reconnects": 5,
-
-    # Soundboard slots (generated)
-    "soundboard":           [],
-    "pinned":               [],
-
-    # Bits board
-    "bits_board":           DEFAULT_BITS,
+    "stream_reconnect_attempts": 5,
+    "stream_mask_numbers":   False,
 
     # Pre-show checklist
-    "checklist":            DEFAULT_CHECKLIST,
+    "checklist":             DEFAULT_CHECKLIST,
+    "checklist_enforce":     False,
 
-    # Visual appearance
-    "playing_btn_color":        "",
-    "playing_btn_blink":        False,
-    "playing_btn_blink_rate":   500,
-    "bank_tab_highlight_color": "",
-    "bank_tab_highlight_bg":    "",
-    "nowplaying_flash_secs":    30,
+    # Analytics
+    "analytics_enabled":     True,
+
+    # Marker export
+    "marker_timezone":       "America/Detroit",
 }
 
 
-# ═══════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════
 # CONFIG MANAGER
-# ═══════════════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════
 
 class ConfigManager:
-    """
-    Handles loading, saving, and migration of user configuration.
-    """
 
     def __init__(self):
-        self._ensure_dirs()
-        self._migrate_legacy()
-        self.config = self._load()
-        self._upgrade()
-        self.apply_theme()
-
-    def _ensure_dirs(self):
-        for d in (DATA_DIR, SESSION_DIR, RECORDING_DIR,
-                  AUTOSAVE_DIR, LOG_DIR, ANALYTICS_DIR, MARKERS_DIR):
+        for d in [DATA_DIR, SESSION_DIR, RECORDING_DIR,
+                  AUTOSAVE_DIR, LOG_DIR, ANALYTICS_DIR, MARKERS_DIR]:
             d.mkdir(parents=True, exist_ok=True)
+        self.config = self._load()
 
-    def _migrate_legacy(self):
-        """Migrate config from legacy IceCat folders if this is first run."""
-        if CONFIG_FILE.exists():
-            return  # Already have config, no migration needed
-        
-        for legacy_dir in LEGACY_DATA_DIRS:
-            legacy_config = legacy_dir / "config.json"
-            if legacy_config.exists():
-                try:
-                    # Copy entire legacy folder contents
-                    for item in legacy_dir.iterdir():
-                        dest = DATA_DIR / item.name
-                        if item.is_dir():
-                            if not dest.exists():
-                                shutil.copytree(item, dest)
-                        else:
-                            if not dest.exists():
-                                shutil.copy2(item, dest)
-                    print(f"Migrated settings from {legacy_dir}")
-                    break
-                except Exception as e:
-                    print(f"Migration warning: {e}")
+    # ── Load / save ───────────────────────────────────────────────
 
     def _load(self) -> dict:
         if CONFIG_FILE.exists():
             try:
-                data = json.loads(CONFIG_FILE.read_text("utf-8"))
-                merged = copy.deepcopy(DEFAULT_CONFIG)
-                merged.update(data)
-                return merged
-            except Exception:
-                pass
-        cfg = copy.deepcopy(DEFAULT_CONFIG)
-        cfg["soundboard"] = _default_slots(
-            cfg["pinned_count"], cfg["soundboard_groups"])
-        cfg["pinned"] = cfg["soundboard"][:cfg["pinned_count"]]
-        return cfg
-
-    def _upgrade(self):
-        """Handle version upgrades and ensure new fields exist."""
-        c = self.config
-        
-        # Ensure soundboard slots exist
-        if not c.get("soundboard"):
-            c["soundboard"] = _default_slots(
-                c.get("pinned_count", 8),
-                c.get("soundboard_groups", DEFAULT_GROUPS))
-        
-        # Migrate legacy theme names
-        theme = c.get("color_theme", "Darkmode Blue")
-        if theme not in THEMES and theme != "Custom":
-            # Map old theme names to new
-            theme_map = {
-                "Classic": "Classic Light",
-                "Slate Broadcast": "Darkmode Blue",
-                "Default Blue": "Darkmode Blue",
-            }
-            c["color_theme"] = theme_map.get(theme, "Darkmode Blue")
-        
-        # Ensure all new fields exist
-        for key, default in DEFAULT_CONFIG.items():
-            if key not in c:
-                c[key] = copy.deepcopy(default)
-        
-        # Migrate legacy custom_theme keys to new system
-        if c.get("custom_theme"):
-            ct = c["custom_theme"]
-            # Map old keys to new semantic keys if needed
-            key_map = {
-                "blue_mid": "accent",
-                "amber": "accent2",
-                "text_dim": "text_muted",
-                "red": "danger",
-                "green": "success",
-            }
-            for old_key, new_key in key_map.items():
-                if old_key in ct and new_key not in ct:
-                    ct[new_key] = ct[old_key]
-        
-        c["version"] = VERSION
-        self.save()
+                with open(CONFIG_FILE, encoding="utf-8") as f:
+                    saved = json.load(f)
+                base = copy.deepcopy(DEFAULT_CONFIG)
+                self._deep_merge(base, saved)
+                self._migrate(base)
+                return base
+            except Exception as e:
+                print(f"Config load error: {e}")
+        return copy.deepcopy(DEFAULT_CONFIG)
 
     def save(self):
         try:
-            CONFIG_FILE.write_text(
-                json.dumps(self.config, indent=2), encoding="utf-8")
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, indent=2)
         except Exception as e:
             print(f"Config save error: {e}")
 
-    def apply_theme(self, name: str = None) -> dict:
+    def backup(self) -> str | None:
+        """Manual backup — called from Settings dialog."""
+        self.save()
+        ts  = datetime.now().strftime("%Y%m%d_%H%M%S")
+        dst = DATA_DIR / f"config_backup_{ts}.json"
+        try:
+            shutil.copy2(CONFIG_FILE, dst)
+            return str(dst)
+        except Exception as e:
+            log.warning("config.py:backup: %s", e)
+            return None
+
+    def startup_backup(self, keep: int = 5):
+        """Automatic backup on every launch — keeps the last `keep` copies."""
+        if not CONFIG_FILE.exists():
+            return
+        try:
+            backup_dir = DATA_DIR / "config_backups"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            ts  = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dst = backup_dir / f"config_{ts}.json"
+            shutil.copy2(CONFIG_FILE, dst)
+            backups = sorted(backup_dir.glob("config_*.json"), reverse=True)
+            for old in backups[keep:]:
+                try:
+                    old.unlink()
+                except Exception as e:
+                    log.warning("config.py:startup_backup: %s", e)
+                    pass
+        except Exception as e:
+            log.warning("config.py:startup_backup: %s", e)
+            pass
+
+    # ── Migration from older versions ─────────────────────────────
+
+    def _migrate(self, cfg: dict):
+        """Bring any older config up to current schema."""
+        # Ensure all soundboard slots exist for every bank
+        needed = max(_total_slots(cfg["soundboard_groups"]), 256)
+        # Cap at 4092 (audio.SOUNDBOARD_MAX_SLOTS) — channels 4092-4095 are
+        # reserved for FX/recorder/queue/Deck B. This is a generous safety
+        # ceiling, not a practical limit for any real soundboard setup.
+        needed = min(needed, 4092)
+        while len(cfg["soundboard"]) < needed:
+            cfg["soundboard"].append(_slot(len(cfg["soundboard"])))
+
+        # Ensure fx + text_color on all slots
+        for slot in cfg["soundboard"] + cfg.get("pinned_slots", []):
+            slot.setdefault("fx", copy.deepcopy(DEFAULT_FX))
+            slot.setdefault("text_color", "")
+            slot.setdefault("color", "")
+
+        # Ensure pinned slots match count
+        pc = cfg.get("pinned_count", 8)
+        while len(cfg["pinned_slots"]) < pc:
+            cfg["pinned_slots"].append(
+                _slot(len(cfg["pinned_slots"]), pinned=True))
+
+        # Ensure note_tabs and notes_content aligned
+        for tab in cfg.get("note_tabs", []):
+            cfg.setdefault("notes_content", {}). \
+                setdefault(tab, "")
+
+        # Ensure groups have color field
+        for g in cfg.get("soundboard_groups", []):
+            g.setdefault("color", "")
+
+        # Migrate old audio_device key
+        if "audio_device" in cfg:
+            cfg.setdefault("audio_output_device", cfg.pop("audio_device"))
+
+        # v4.1.0 new fields with safe defaults
+        cfg.setdefault("show_name",         SHOW_NAME)
+        cfg.setdefault("episode_number",    1)
+        cfg.setdefault("title_template",    "The Chill Episode {n} — {date}")
+        cfg.setdefault("prankcast_username", "icecat")
+        cfg.setdefault("recorder_fx_settings",
+                       copy.deepcopy(DEFAULT_RECORDER_FX))
+        cfg.setdefault("button_custom",     {})
+        cfg.setdefault("countdown_presets", [5, 10, 15, 30])
+        cfg.setdefault("recordings_folder", str(RECORDING_DIR))
+        cfg.setdefault("recording_format",  "wav")
+        cfg.setdefault("websites",          DEFAULT_CONFIG["websites"])
+        cfg.setdefault("color_theme",       "Classic")
+        cfg.setdefault("note_tabs",
+                       ["Show Notes", "Premises & Ideas"])
+        cfg.setdefault("mic_processing",
+                       copy.deepcopy(DEFAULT_CONFIG["mic_processing"]))
+        for _k, _v in DEFAULT_CONFIG["mic_processing"].items():
+            cfg["mic_processing"].setdefault(_k, _v)
+        cfg.setdefault("midi_slot_mappings", [])
+        cfg.setdefault("auto_loudness_enabled", True)
+        cfg.setdefault("loudness_target_lufs", -16.0)
+        cfg.setdefault("loudness_cache", {})
+        cfg.setdefault("audio_setup_mode", "voicemeeter")
+
+    def _deep_merge(self, base: dict, override: dict):
+        for k, v in override.items():
+            if k in base and isinstance(base[k], dict) and isinstance(v, dict):
+                self._deep_merge(base[k], v)
+            else:
+                base[k] = v
+
+    # ── Theme ─────────────────────────────────────────────────────
+
+    def apply_theme(self, name: str = None):
         """Update global C dict with chosen theme palette."""
-        n = name or self.config.get("color_theme", "Darkmode Blue")
-        
+        n = name or self.config.get("color_theme", "Classic")
         if n == "Custom":
             custom = self.config.get("custom_theme", {})
-            # Start from Darkmode Blue base, overlay custom values
-            base = dict(THEMES_BASE["Darkmode Blue"])
-            for key in base:
-                if key in custom:
-                    base[key] = custom[key]
-            palette = derive_palette(base)
+            # Fall back to Classic for any missing keys
+            palette = dict(THEMES["Classic"])
+            palette.update(custom)
         else:
-            palette = THEMES.get(n, THEMES["Darkmode Blue"])
-        
-        C.clear()
+            palette = THEMES.get(n, THEMES["Classic"])
         C.update(palette)
         self.config["bg_color"] = palette["bg"]
         return palette
@@ -527,14 +563,25 @@ class ConfigManager:
     # ── Soundboard helpers ────────────────────────────────────────
 
     def bank_range(self, bank_idx: int) -> tuple[int, int]:
-        pinned = self.config.get("pinned_count", 8)
-        start = pinned
+        start = 0
         for i, g in enumerate(self.config["soundboard_groups"]):
             size = g.get("rows", 2) * g.get("cols", 8)
             if i == bank_idx:
                 return start, size
             start += size
-        return pinned, 16
+        return 0, 16
+
+    def bank_of_slot(self, abs_idx: int) -> tuple[int, int]:
+        """Reverse of bank_range: given an absolute soundboard slot index,
+        return (bank_idx, offset_within_bank). Falls back to (0, abs_idx)
+        if the index doesn't fall within any known bank."""
+        start = 0
+        for i, g in enumerate(self.config["soundboard_groups"]):
+            size = g.get("rows", 2) * g.get("cols", 8)
+            if start <= abs_idx < start + size:
+                return i, abs_idx - start
+            start += size
+        return 0, abs_idx
 
     def export_bank(self, bank_idx: int) -> dict:
         start, count = self.bank_range(bank_idx)
@@ -550,41 +597,105 @@ class ConfigManager:
 
     def import_bank(self, bank_idx: int, data: dict):
         start, count = self.bank_range(bank_idx)
-        slots = data.get("slots", [])
-        for i, slot in enumerate(slots[:count]):
-            self.config["soundboard"][start + i] = slot
-        self.save()
+        for j, slot in enumerate(data.get("slots", [])[:count]):
+            if start + j < len(self.config["soundboard"]):
+                self.config["soundboard"][start + j] = slot
 
-    def get_btn_custom(self, source: str, idx: int) -> dict:
-        """Get custom button colors for a slot."""
-        if source == "mute":
-            return {}
-        if source == "panic":
-            return {}
-        try:
-            slot = self.config[source][idx]
-            return {
-                "color":      slot.get("color", ""),
-                "text_color": slot.get("text_color", ""),
-            }
-        except (KeyError, IndexError):
-            return {}
+    # ── Button custom helpers ─────────────────────────────────────
+
+    def get_btn_custom(self, btn_type: str, index: int = 0) -> dict:
+        key = f"{btn_type}:{index}"
+        return self.config.get("button_custom", {}).get(key, {})
+
+    def set_btn_custom(self, btn_type: str, index: int, data: dict):
+        key = f"{btn_type}:{index}"
+        bc  = self.config.setdefault("button_custom", {})
+        if data:
+            bc[key] = data
+        else:
+            bc.pop(key, None)
 
     def has_any_custom_colors(self) -> bool:
-        for slot in self.config.get("soundboard", []):
-            if slot.get("color") or slot.get("text_color"):
-                return True
-        return False
+        return any("color" in v
+                   for v in self.config.get("button_custom", {}).values())
 
     def clear_custom_colors(self):
-        for slot in self.config.get("soundboard", []):
-            slot["color"] = ""
-            slot["text_color"] = ""
-        self.save()
+        for d in self.config.get("button_custom", {}).values():
+            d.pop("color", None)
+            d.pop("text_color", None)
+
+    # ── Post-show helpers ─────────────────────────────────────────
+
+    def format_title(self, duration_str: str = "") -> str:
+        """Render title template with current episode number and date."""
+        tmpl = self.config.get(
+            "title_template", "The Chill Episode {n} — {date}")
+        n    = self.config.get("episode_number", 1)
+        date = datetime.now().strftime("%B %d, %Y")
+        return (tmpl
+                .replace("{n}",        str(n))
+                .replace("{date}",     date)
+                .replace("{duration}", duration_str)
+                .replace("{show}",     self.config.get("show_name", SHOW_NAME)))
+
+    def increment_episode(self):
+        self.config["episode_number"] = \
+            self.config.get("episode_number", 1) + 1
 
 
-# ── Utility functions ─────────────────────────────────────────────
+# ── Colour utilities ──────────────────────────────────────────────
+
+def lighten(hex_col: str, factor: float = 1.3) -> str:
+    h       = hex_col.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return "#{:02x}{:02x}{:02x}".format(
+        min(255, int(r * factor)),
+        min(255, int(g * factor)),
+        min(255, int(b * factor)))
+
+
+def darken(hex_col: str, factor: float = 0.7) -> str:
+    """Darken a hex colour by multiplying each channel by factor (< 1.0 = darker)."""
+    h       = hex_col.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return "#{:02x}{:02x}{:02x}".format(
+        max(0, int(r * factor)),
+        max(0, int(g * factor)),
+        max(0, int(b * factor)))
+
 
 def fs(cfg, delta: int = 0) -> int:
-    """Get font size with optional delta."""
     return max(8, cfg.config.get("font_size", 11) + delta)
+
+
+# ── Bipolar boost/trim mapping ─────────────────────────────────────
+# Used by the soundboard Boost/Trim slider: 0dB (unity) sits at the
+# exact middle of the slider. Below middle cuts down to near-silence;
+# above middle boosts up to +12dB. The slider itself stays a plain
+# 0.0-1.0 control — these just convert to/from the actual dB value so
+# "unity" can be pinned in the middle even though the range is
+# asymmetric (a lot more room to cut than to boost).
+BOOST_MIN_DB = -60.0
+BOOST_MAX_DB = 12.0
+
+
+def boost_db_to_raw(db: float) -> float:
+    db = max(BOOST_MIN_DB, min(BOOST_MAX_DB, db))
+    if db <= 0:
+        return 0.5 * (db - BOOST_MIN_DB) / (0 - BOOST_MIN_DB)
+    return 0.5 + 0.5 * (db / BOOST_MAX_DB)
+
+
+def boost_raw_to_db(raw: float) -> float:
+    raw = max(0.0, min(1.0, raw))
+    if raw <= 0.5:
+        return BOOST_MIN_DB + (raw / 0.5) * (0 - BOOST_MIN_DB)
+    return ((raw - 0.5) / 0.5) * BOOST_MAX_DB
+
+
+def boost_db_label(db: float) -> str:
+    if db > 0.05:
+        return f"+{db:.0f} dB"
+    if db < -0.05:
+        return f"{db:.0f} dB"
+    return "0 dB"

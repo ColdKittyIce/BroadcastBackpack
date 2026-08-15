@@ -1,5 +1,5 @@
 """
-ui_dialogs.py — Broadcast Backpack v6.0.0
+ui_dialogs.py — IceCat Show Companion v4.1.0
 All modal dialogs:
   ColorPickerDialog    — colour swatch + hex + system picker
   ButtonSettingsDialog — name + button color + text color
@@ -15,12 +15,20 @@ import customtkinter as ctk
 from pathlib import Path
 from datetime import datetime
 
-from config import (C, VERSION, APP_NAME,
+from config import (C, VERSION, APP_NAME, SHOW_NAME, PRANKCAST_URL,
                     DATA_DIR, SESSION_DIR, RECORDING_DIR, THEMES,
-                    THEMES_BASE, derive_palette, text_for_bg, luminance,
-                    DEFAULT_FX, lighten, darken, fs)
+                    DEFAULT_FX, lighten, fs)
 
-log = logging.getLogger("broadcast.ui")
+try:
+    from midi import (MidiManager, MIDI_NOTE_ACTIONS, MIDI_CC_ACTIONS,
+                       HAS_MIDI, PAD_COLOR, BLINK_SPEED_ORDER)
+except Exception as e:
+    logging.getLogger("icecat.ui").warning(f"ui_dialogs.py: midi import failed: {e}")
+    MIDI_NOTE_ACTIONS, MIDI_CC_ACTIONS, HAS_MIDI, PAD_COLOR = [], [], False, {}
+    BLINK_SPEED_ORDER = ["solid", "slow", "medium", "fast"]
+
+log = logging.getLogger("icecat.ui")
+from ui_tooltip import add_tooltip
 
 try:
     from pedalboard import Pedalboard
@@ -43,7 +51,8 @@ def load_logo(size=(48, 54)):
         img = Image.open(ASSET_DIR / "logo.png").convert("RGBA")
         img = img.resize(size, Image.LANCZOS)
         return ctk.CTkImage(img, size=size)
-    except Exception:
+    except Exception as e:
+        log.warning("ui_dialogs.py:load_logo: %s", e)
         return None
 
 
@@ -487,7 +496,7 @@ class PostShowDialog(ctk.CTkToplevel):
     """
     Appears when the host ends the show.
     Forces a title + description before dismissing.
-    Provides copy-to-clipboard button.
+    Provides copy-to-clipboard and open-Prankcast buttons.
     """
 
     def __init__(self, parent, cfg, duration_str: str = "",
@@ -558,12 +567,13 @@ class PostShowDialog(ctk.CTkToplevel):
             font=ctk.CTkFont("Segoe UI", 12), height=36)
         self._title_entry.pack(side="left", fill="x", expand=True,
                                padx=(0, 6))
-        ctk.CTkButton(title_row, text="📋", width=36, height=36,
+        _title_copy_btn = ctk.CTkButton(title_row, text="📋", width=36, height=36,
                       fg_color=C["btn"], hover_color=C["btn_hover"],
                       font=ctk.CTkFont("Segoe UI", 13),
                       command=lambda: self._copy(
-                          self._title_var.get())
-                      ).pack(side="left")
+                          self._title_var.get()))
+        _title_copy_btn.pack(side="left")
+        add_tooltip(_title_copy_btn, "Copy title to clipboard")
 
         # Description
         ctk.CTkLabel(body, text="Show Description / Notes:",
@@ -614,6 +624,17 @@ class PostShowDialog(ctk.CTkToplevel):
                       ).pack(side="left", padx=6, pady=8)
 
         ctk.CTkButton(btn_frame,
+                      text="🌐 Prankcast",
+                      width=105, height=38,
+                      fg_color=C["btn"],
+                      hover_color=C["btn_hover"],
+                      font=ctk.CTkFont("Segoe UI", 11),
+                      command=lambda: webbrowser.open(
+                          self.cfg.config.get("prankcast_url",
+                                              PRANKCAST_URL))
+                      ).pack(side="left", padx=4, pady=8)
+
+        ctk.CTkButton(btn_frame,
                       text="🎙️ Markers",
                       width=90, height=38,
                       fg_color=C["green_dim"],
@@ -652,7 +673,8 @@ class PostShowDialog(ctk.CTkToplevel):
         try:
             import pyperclip
             pyperclip.copy(text)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_copy: %s", e)
             self.clipboard_clear()
             self.clipboard_append(text)
 
@@ -749,7 +771,7 @@ class PostShowDialog(ctk.CTkToplevel):
         try:
             rec_folder = Path(self.cfg.config.get(
                 "recordings_folder",
-                str(RECORDING_DIR)))
+                str(DATA_DIR / "recordings")))
             if rec_folder.exists():
                 today = datetime.now().strftime("%Y%m%d")
                 recordings_dir = archive_folder / "recordings"
@@ -793,7 +815,8 @@ class PostShowDialog(ctk.CTkToplevel):
         # Open the folder
         try:
             os.startfile(str(archive_folder))
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_archive_show: %s", e)
             pass
 
     def _done(self):
@@ -1043,7 +1066,8 @@ class MicroSIPWizard(ctk.CTkToplevel):
         backup = ini_path.with_suffix(".ini.bak")
         try:
             backup.write_text(text, encoding="utf-8")
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_do_write: %s", e)
             pass
 
         # Process lines — replace existing keys or append to [app] section
@@ -1102,6 +1126,21 @@ class SettingsWindow(ctk.CTkToplevel):
                      font=ctk.CTkFont("Segoe UI", 14, "bold"),
                      text_color=C["amber"]).pack(pady=(12, 4))
 
+        # Reserve the button row's space from the bottom FIRST, before the
+        # tabview claims the rest — otherwise a tall tab's content (e.g.
+        # Soundboard, with its bank list and capacity controls) can squeeze
+        # this row to near-zero height in this fixed-size window, making
+        # Save & Close effectively disappear.
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", pady=8)
+        ctk.CTkButton(row, text="💾  Save & Close",
+                      fg_color=C["blue_mid"], width=160,
+                      font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                      command=self._save).pack(side="left", padx=6)
+        ctk.CTkButton(row, text="Cancel",
+                      fg_color=C["surface"], width=90,
+                      command=self.destroy).pack(side="left", padx=6)
+
         tabs = ctk.CTkTabview(
             self, fg_color=C["surface"],
             segmented_button_fg_color=C["elevated"],
@@ -1110,7 +1149,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._tabs = tabs
 
         for n in ["Streaming", "Audio", "Soundboard",
-                  "Websites", "Show", "Hotkeys", "Visual",
+                  "Websites", "Show", "Hotkeys", "MIDI", "Visual",
                   "Integrations", "About"]:
             tabs.add(n)
 
@@ -1119,20 +1158,11 @@ class SettingsWindow(ctk.CTkToplevel):
         self._tab_audio(tabs.tab("Audio"))
         self._tab_soundboard(tabs.tab("Soundboard"))
         self._tab_hotkeys(tabs.tab("Hotkeys"))
+        self._tab_midi(tabs.tab("MIDI"))
         self._tab_websites(tabs.tab("Websites"))
         self._tab_visual(tabs.tab("Visual"))
         self._tab_integrations(tabs.tab("Integrations"))
         self._tab_about(tabs.tab("About"))
-
-        row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(pady=8)
-        ctk.CTkButton(row, text="💾  Save & Close",
-                      fg_color=C["blue_mid"], width=160,
-                      font=ctk.CTkFont("Segoe UI", 12, "bold"),
-                      command=self._save).pack(side="left", padx=6)
-        ctk.CTkButton(row, text="Cancel",
-                      fg_color=C["surface"], width=90,
-                      command=self.destroy).pack(side="left", padx=6)
 
     def _lbl(self, p, t, bold=False):
         ctk.CTkLabel(p, text=t,
@@ -1202,7 +1232,7 @@ class SettingsWindow(ctk.CTkToplevel):
             self._stream_vars[key] = var
 
         self._lbl(sf, "Server", bold=True)
-        _plain_row(sf,  "Host",           "stream_host",   "")
+        _plain_row(sf,  "Host",           "stream_host",   "broadcast.dialtribe.com")
         _plain_row(sf,  "Port",           "stream_port",   "80")
         _masked_row(sf, "Mount Point",    "stream_mount",  "/live")
         _masked_row(sf, "Username",       "stream_user",   "source")
@@ -1256,6 +1286,28 @@ class SettingsWindow(ctk.CTkToplevel):
             text_color=C["text_dim"],
             justify="left").pack(anchor="w", padx=12, pady=(10, 4))
 
+        self._lbl(sf, "Streaming Video Mode", bold=True)
+        mask_row = ctk.CTkFrame(sf, fg_color="transparent")
+        mask_row.pack(fill="x", pady=3)
+        ctk.CTkLabel(mask_row, text="Mask Caller Numbers:", width=150,
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text"], anchor="w").pack(side="left")
+        self._stream_mask_var = ctk.BooleanVar(
+            value=self.cfg.config.get("stream_mask_numbers", False))
+        ctk.CTkCheckBox(
+            mask_row, text="", variable=self._stream_mask_var,
+            fg_color=C["green"], hover_color=C["green_dim"],
+            checkmark_color=C["bg"]).pack(side="left", padx=4)
+        ctk.CTkLabel(sf,
+            text="🙈  When on, phone numbers in call log lines are blocked\n"
+                 "    out on screen (••••••••••) — for when you're sharing\n"
+                 "    your window on a video stream. The saved session log,\n"
+                 "    exports, and markers always keep the real number.\n"
+                 "    Can also be toggled from the log panel in the Show tab.",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"],
+            justify="left").pack(anchor="w", padx=12, pady=(4, 4))
+
     # ── Show tab ──────────────────────────────────────────────────
 
     def _tab_show(self, p):
@@ -1267,6 +1319,18 @@ class SettingsWindow(ctk.CTkToplevel):
             value=self.cfg.config.get("show_name", ""))
         ctk.CTkEntry(sf, textvariable=self._show_name,
                      width=400).pack(padx=12, anchor="w")
+
+        self._lbl(sf, "Prankcast Username:", bold=True)
+        self._prankcast_username = ctk.StringVar(
+            value=self.cfg.config.get("prankcast_username", ""))
+        ctk.CTkEntry(sf, textvariable=self._prankcast_username,
+                     width=200).pack(padx=12, anchor="w")
+        ctk.CTkLabel(sf,
+                     text="Controls which Prankcast chat the 📺 Chat button\n"
+                          "and the 💬 Chat tab open — prankcast.com/<username>/chat",
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text_dim"], justify="left"
+                     ).pack(padx=12, anchor="w", pady=(0, 4))
 
         self._lbl(sf, "Current Episode Number:", bold=True)
         self._ep_num = ctk.StringVar(
@@ -1283,12 +1347,18 @@ class SettingsWindow(ctk.CTkToplevel):
                      ).pack(padx=12, anchor="w")
         self._title_tmpl = ctk.StringVar(
             value=self.cfg.config.get(
-                "title_template", "Episode {n} — {date}"))
+                "title_template", "The Chill Episode {n} — {date}"))
         ctk.CTkEntry(sf, textvariable=self._title_tmpl,
                      width=500).pack(padx=12, anchor="w")
 
         ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
             fill="x", padx=12, pady=(16, 4))
+
+        self._lbl(sf, "Prankcast URL:", bold=True)
+        self._pc_url = ctk.StringVar(
+            value=self.cfg.config.get("prankcast_url", PRANKCAST_URL))
+        ctk.CTkEntry(sf, textvariable=self._pc_url,
+                     width=400).pack(padx=12, anchor="w")
 
         self._lbl(sf, "Note Tabs (comma-separated):", bold=True)
         self._note_tabs = ctk.StringVar(
@@ -1303,42 +1373,142 @@ class SettingsWindow(ctk.CTkToplevel):
         sf = ctk.CTkScrollableFrame(p, fg_color="transparent")
         sf.pack(fill="both", expand=True)
 
-        # Output device
-        ctk.CTkLabel(sf, text="🔊  Output Device (soundboard playback)",
-                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
+        # ── Setup mode — drives the help text below, not behavior ──
+        ctk.CTkLabel(sf, text="🔀  AUDIO ROUTING",
+                     font=ctk.CTkFont("Segoe UI", 13, "bold"),
                      text_color=C["amber"]).pack(
-                         padx=12, pady=(12,2), anchor="w")
-        out_devs   = self.app.audio.get_output_devices()
-        out_labels = [d[1] for d in out_devs]
-        cur_out    = self.cfg.config.get(
-            "audio_output_device", "Default (System)")
-        self._out_dev = ctk.StringVar(
-            value=cur_out if cur_out in out_labels else out_labels[0])
-        ctk.CTkOptionMenu(sf, values=out_labels,
-                          variable=self._out_dev, width=420,
-                          ).pack(padx=12, anchor="w", pady=(0,8))
+                         padx=12, pady=(12, 2), anchor="w")
+        ctk.CTkLabel(
+            sf, text="Everything below is one connected signal chain. "
+                     "Answer this first — it changes what each setting "
+                     "should point to.",
+            font=ctk.CTkFont("Segoe UI", 11), text_color=C["text_dim"],
+            wraplength=440, justify="left").pack(padx=12, anchor="w", pady=(0, 8))
 
-        # Input device
-        ctk.CTkLabel(sf, text="🎙  Input Device (tape recorder capture)",
-                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
-                     text_color=C["amber"]).pack(
-                         padx=12, pady=(4,2), anchor="w")
-        ctk.CTkLabel(sf,
-                     text="For full show recording: choose Voicemeeter Output or Stereo Mix.",
-                     font=ctk.CTkFont("Segoe UI", 11),
-                     text_color=C["text_dim"]).pack(padx=12, anchor="w")
-        in_devs    = self.app.audio.get_input_devices()
-        in_labels  = [d[1] for d in in_devs]
-        cur_in     = self.cfg.config.get(
-            "audio_input_device", "Default (System)")
-        self._in_dev = ctk.StringVar(
-            value=cur_in if cur_in in in_labels else in_labels[0])
-        ctk.CTkOptionMenu(sf, values=in_labels,
-                          variable=self._in_dev, width=420,
-                          ).pack(padx=12, anchor="w", pady=(0,8))
+        self._audio_mode = ctk.StringVar(
+            value=self.cfg.config.get("audio_setup_mode", "voicemeeter"))
+        mode_row = ctk.CTkFrame(sf, fg_color="transparent")
+        mode_row.pack(fill="x", padx=12, pady=(0, 4))
+        ctk.CTkRadioButton(
+            mode_row, text="I use Voicemeeter (or a similar virtual mixer)",
+            variable=self._audio_mode, value="voicemeeter",
+            fg_color=C["blue_mid"],
+            command=self._refresh_routing_help
+        ).pack(anchor="w", pady=2)
+        ctk.CTkRadioButton(
+            mode_row, text="I don't use Voicemeeter — route directly",
+            variable=self._audio_mode, value="direct",
+            fg_color=C["blue_mid"],
+            command=self._refresh_routing_help
+        ).pack(anchor="w", pady=2)
 
         ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
-            fill="x", padx=12, pady=(4,8))
+            fill="x", padx=12, pady=(8, 10))
+
+        self._routing_help_lbls = {}
+        self._routing_option_menus = {}
+
+        def _routing_device(key_icon, title, help_texts, var_attr,
+                            devices_fn, cfg_key, default_val, extra=None):
+            ctk.CTkLabel(sf, text=f"{key_icon}  {title}",
+                         font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                         text_color=C["green"]).pack(
+                             padx=12, pady=(2, 2), anchor="w")
+            help_lbl = ctk.CTkLabel(
+                sf, text=help_texts[self._audio_mode.get()],
+                font=ctk.CTkFont("Segoe UI", 10), text_color=C["text_dim"],
+                wraplength=440, justify="left")
+            help_lbl.pack(padx=12, anchor="w", pady=(0, 4))
+            self._routing_help_lbls[var_attr] = (help_lbl, help_texts)
+
+            devs   = devices_fn()
+            labels = [d[1] for d in devs]
+            cur    = self.cfg.config.get(cfg_key, default_val) \
+                    if not callable(cfg_key) else cfg_key()
+            var = ctk.StringVar(value=cur if cur in labels else
+                                (labels[0] if labels else default_val))
+            setattr(self, var_attr, var)
+            om = ctk.CTkOptionMenu(sf, values=labels or [default_val],
+                                   variable=var, width=440)
+            om.pack(padx=12, anchor="w", pady=(0, 4))
+            self._routing_option_menus[var_attr] = om
+            if extra:
+                extra(var)
+            ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
+                fill="x", padx=12, pady=(6, 10))
+            return var
+
+        # 1) Mic Input — your physical mic
+        _routing_device(
+            "🎤", "Mic Input (live processing + mute button)",
+            {"voicemeeter": "Your PHYSICAL microphone hardware — pick the "
+                            "actual device (e.g. \"Microphone (Fifine...)\"), "
+                            "not a Voicemeeter strip.",
+             "direct": "Your PHYSICAL microphone hardware."},
+            "_mic_dev", self.app.audio.get_input_devices,
+            "mic_input_device", "Default (System)")
+        self._mic_dev_warn_lbl = ctk.CTkLabel(
+            sf, text="", font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            text_color=C["amber_hi"], justify="left", wraplength=420)
+        self._mic_dev_warn_lbl.pack(padx=12, anchor="w", pady=(0, 6))
+        self._mic_dev.trace_add(
+            "write", lambda *a: self._on_mic_dev_change(self._mic_dev.get()))
+        self._on_mic_dev_change(self._mic_dev.get())
+
+        # 2) Processed Mic Output — where the compressed/gated signal goes
+        mp_cfg = self.cfg.config.get("mic_processing", {})
+        _routing_device(
+            "🎚", "Processed Mic Output (where the compressed/gated signal goes)",
+            {"voicemeeter": "Pick a virtual cable (e.g. \"CABLE Input\") that "
+                            "feeds a Voicemeeter strip you're not using for "
+                            "anything else — Voicemeeter then mixes it into "
+                            "your broadcast. OR pick your own speakers/"
+                            "headphones here just to monitor and tweak the "
+                            "sound without touching your broadcast.",
+             "direct": "Pick a virtual cable (e.g. \"CABLE Input\") — then in "
+                       "your streaming software (OBS, Discord, Zoom, etc.), "
+                       "select that SAME cable as your microphone input. OR "
+                       "pick your own speakers/headphones here just to "
+                       "monitor and tweak the sound."},
+            "_mic_proc_out_dev",
+            lambda: [(0, "— select device —")] + self.app.audio.get_output_devices(),
+            lambda: mp_cfg.get("output_device", "") or "— select device —",
+            "— select device —")
+
+        # 3) Recorder Capture — full show mix, for recording
+        _routing_device(
+            "🎙", "Recorder Capture (full show mix, for recording)",
+            {"voicemeeter": "Pick a Voicemeeter OUTPUT bus (e.g. B3) that "
+                            "carries your full show mix — not your raw mic, "
+                            "that's the Mic Input setting above. This ONLY "
+                            "affects RECORDING — playing a recording back "
+                            "uses the Soundboard/Queue Output device below "
+                            "instead, since playback shares that same "
+                            "engine.",
+             "direct": "Pick \"Stereo Mix\" if your sound card offers it "
+                       "(captures whatever's playing on your PC). If it's "
+                       "not in the list, your sound card may not support "
+                       "full-mix recording without a virtual mixer. This "
+                       "ONLY affects RECORDING — playing a recording back "
+                       "uses the Soundboard/Queue Output device below "
+                       "instead, since playback shares that same engine."},
+            "_in_dev", self.app.audio.get_input_devices,
+            "audio_input_device", "Default (System)")
+
+        # 4) Soundboard/Queue Output
+        _routing_device(
+            "🔊", "Soundboard / Queue / Deck / Recorder Playback Output",
+            {"voicemeeter": "Pick your Voicemeeter Virtual Input strip so "
+                            "soundboard, queue, and deck audio join your "
+                            "mix. Also where a played-back recording goes "
+                            "— recorder capture (above) is a separate, "
+                            "recording-only setting.",
+             "direct": "Pick your normal speakers/headphones, or a separate "
+                       "virtual cable if you want this fed into your "
+                       "streaming software on its own. Also where a "
+                       "played-back recording goes."},
+            "_out_dev", self.app.audio.get_output_devices,
+            "audio_output_device", "Default (System)")
 
         # Recordings folder
         ctk.CTkLabel(sf, text="📁  Recordings Folder",
@@ -1387,30 +1557,63 @@ class SettingsWindow(ctk.CTkToplevel):
                           variable=self._log_min, width=100
                           ).pack(padx=12, anchor="w")
 
-
         ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
             fill="x", padx=12, pady=(12, 8))
 
-        # Mic input device
-        ctk.CTkLabel(sf, text="🎙️  Mic Input Device",
+        # Auto Sound Leveling
+        ctk.CTkLabel(sf, text="🔊  Auto Sound Leveling",
                      font=ctk.CTkFont("Segoe UI", 11, "bold"),
                      text_color=C["amber"]).pack(
-                         padx=12, pady=(0, 2), anchor="w")
-        ctk.CTkLabel(sf,
-                     text="The Windows input device the Mute button controls.\n"
-                          "For Voicemeeter: pick the strip your mic is on.",
-                     font=ctk.CTkFont("Segoe UI", 11),
-                     text_color=C["text_dim"],
-                     justify="left").pack(padx=12, anchor="w", pady=(0, 4))
-        mic_devs   = self.app.audio.get_input_devices()
-        mic_labels = [d[1] for d in mic_devs]
-        cur_mic    = self.cfg.config.get(
-            "mic_input_device", "Default (System)")
-        self._mic_dev = ctk.StringVar(
-            value=cur_mic if cur_mic in mic_labels else mic_labels[0])
-        ctk.CTkOptionMenu(sf, values=mic_labels,
-                          variable=self._mic_dev, width=420
-                          ).pack(padx=12, anchor="w", pady=(0, 10))
+                         padx=12, pady=(10, 2), anchor="w")
+        ctk.CTkLabel(
+            sf, text="Analyzes each soundboard/queue file's loudness "
+                     "(LUFS) in the background the moment it's assigned, "
+                     "then applies a gain to bring everything to the same "
+                     "perceived volume at playback — same idea as Mixxx's "
+                     "or Station Playlist Studio's auto-leveling.",
+            font=ctk.CTkFont("Segoe UI", 11), text_color=C["text_dim"],
+            wraplength=420, justify="left").pack(padx=12, anchor="w")
+
+        from loudness import HAS_LOUDNESS
+        if not HAS_LOUDNESS:
+            ctk.CTkLabel(
+                sf, text="⚠ pyloudnorm isn't installed — run "
+                         "pip install pyloudnorm to enable this.",
+                font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                text_color=C["amber_hi"]).pack(padx=12, anchor="w", pady=(2, 6))
+
+        loud_row = ctk.CTkFrame(sf, fg_color="transparent")
+        loud_row.pack(fill="x", padx=12, pady=(4, 2))
+        self._loudness_enabled_var = ctk.BooleanVar(
+            value=self.cfg.config.get("auto_loudness_enabled", True))
+        ctk.CTkSwitch(loud_row, text="Enabled",
+                     variable=self._loudness_enabled_var,
+                     font=ctk.CTkFont("Segoe UI", 10)
+                     ).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(loud_row, text="Target LUFS:",
+                    font=ctk.CTkFont("Segoe UI", 10),
+                    text_color=C["text_dim"]).pack(side="left", padx=(0, 4))
+        self._loudness_target_var = ctk.StringVar(
+            value=str(self.cfg.config.get("loudness_target_lufs", -16.0)))
+        ctk.CTkEntry(loud_row, textvariable=self._loudness_target_var,
+                    width=60, height=26,
+                    font=ctk.CTkFont("Segoe UI", 10)).pack(side="left")
+        ctk.CTkLabel(loud_row, text="(-16 is a common broadcast/podcast target)",
+                    font=ctk.CTkFont("Segoe UI", 9),
+                    text_color=C["text_dim"]).pack(side="left", padx=(6, 0))
+
+        cache = self.cfg.config.get("loudness_cache", {})
+        self._loudness_status_lbl = ctk.CTkLabel(
+            sf, text=f"{len(cache)} file(s) analyzed so far.",
+            font=ctk.CTkFont("Segoe UI", 10), text_color=C["text_dim"])
+        self._loudness_status_lbl.pack(padx=12, anchor="w", pady=(4, 2))
+
+        ctk.CTkButton(
+            sf, text="🔍  Scan Existing Soundboard + Pinned Sounds",
+            width=280, height=28, fg_color=C["btn"], hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 10),
+            command=self._scan_existing_for_loudness
+        ).pack(padx=12, anchor="w", pady=(0, 10))
 
         # Duck level
         ctk.CTkLabel(sf, text="🎚  Duck Level",
@@ -1434,6 +1637,28 @@ class SettingsWindow(ctk.CTkToplevel):
                           text=f"{float(v):.0%}")
                       ).pack(padx=12, anchor="w", pady=(0, 12))
 
+        # Duck fade duration
+        ctk.CTkLabel(sf, text="⏱  Duck Fade Duration",
+                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                     text_color=C["amber"]).pack(
+                         padx=12, pady=(0, 2), anchor="w")
+        ctk.CTkLabel(sf,
+                     text="How quickly audio ducks and un-ducks (PTT and Lock Duck).",
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text_dim"]).pack(
+                         padx=12, anchor="w", pady=(0, 4))
+        self._duck_fade = ctk.DoubleVar(
+            value=self.cfg.config.get("mic_duck_fade_secs", 0.8))
+        self._duck_fade_lbl = ctk.CTkLabel(
+            sf, text=f'{self._duck_fade.get():.1f}s',
+            font=ctk.CTkFont("Segoe UI", 11), text_color=C["text_dim"])
+        self._duck_fade_lbl.pack(padx=12, anchor="w")
+        ctk.CTkSlider(sf, from_=0.1, to=3.0, width=280,
+                      variable=self._duck_fade,
+                      command=lambda v: self._duck_fade_lbl.configure(
+                          text=f"{float(v):.1f}s")
+                      ).pack(padx=12, anchor="w", pady=(0, 12))
+
     def _pick_rec_folder(self):
         f = filedialog.askdirectory(
             title="Choose Recordings Folder",
@@ -1441,6 +1666,72 @@ class SettingsWindow(ctk.CTkToplevel):
         if f:
             self._rec_folder = f
             self._rec_lbl.configure(text=f)
+
+    @staticmethod
+    def _looks_like_output_bus(name: str) -> bool:
+        """Heuristic: does this device name look like a Voicemeeter/
+        virtual OUTPUT bus rather than a physical microphone? Used to
+        warn when the Mic Input Device is set to something that's
+        almost certainly meant for the recorder capture device instead
+        — the exact mix-up that caused mic processing to silently
+        capture the wrong signal."""
+        n = name.lower()
+        if "voicemeeter" not in n and "vaio" not in n:
+            return False
+        return ("out" in n or " b1" in n or " b2" in n or " b3" in n
+                or "aux" in n)
+
+    def _refresh_routing_help(self):
+        """Called when the Voicemeeter/Direct radio buttons change —
+        updates each device picker's help text to match, without
+        touching the actual device selections."""
+        mode = self._audio_mode.get()
+        for var_attr, (lbl, texts) in self._routing_help_lbls.items():
+            lbl.configure(text=texts.get(mode, ""))
+
+    def _on_mic_dev_change(self, choice):
+        if getattr(self, "_looks_like_output_bus", None) and \
+                self._looks_like_output_bus(choice):
+            self._mic_dev_warn_lbl.configure(
+                text="⚠ This looks like a Voicemeeter OUTPUT bus, not a "
+                     "physical mic. If you meant the recorder capture "
+                     "device, set that one above instead.")
+        else:
+            self._mic_dev_warn_lbl.configure(text="")
+
+    def _scan_existing_for_loudness(self):
+        analyzer = getattr(self.app.audio, "loudness_analyzer", None)
+        if analyzer is None:
+            messagebox.showwarning(
+                "Auto Sound Leveling",
+                "The loudness analyzer isn't available — check that "
+                "pyloudnorm is installed.")
+            return
+        paths = set()
+        for slot in self.cfg.config.get("soundboard", []):
+            f = slot.get("file")
+            if f:
+                paths.add(f)
+        for slot in self.cfg.config.get("pinned_slots", []):
+            f = slot.get("file")
+            if f:
+                paths.add(f)
+        cache = self.cfg.config.get("loudness_cache", {})
+        new_paths = [p for p in paths if p not in cache]
+        for p in new_paths:
+            analyzer.enqueue(p)
+        self._loudness_status_lbl.configure(
+            text=f"{len(cache)} already analyzed — "
+                 f"queued {len(new_paths)} more in the background.")
+        messagebox.showinfo(
+            "Auto Sound Leveling",
+            f"Found {len(paths)} unique file(s) across your soundboard "
+            f"and pinned sounds. {len(new_paths)} weren't analyzed yet "
+            f"and are now queued — this happens in the background, so "
+            f"you can keep using the app while it works through them.\n\n"
+            f"Note: queue/deck tracks aren't saved between sessions, so "
+            f"there's no history to scan there — but anything you add "
+            f"to the queue from now on gets analyzed automatically.")
 
     # ── Soundboard tab ────────────────────────────────────────────
 
@@ -1577,6 +1868,7 @@ class SettingsWindow(ctk.CTkToplevel):
             swatch = tk.Label(row, bg=bank_color, width=3, height=1,
                               relief="solid", bd=1, cursor="hand2")
             swatch.pack(side="left", padx=4)
+            add_tooltip(swatch, "Click to change bank color")
 
             def _pick_bank_color(sw=swatch, cb=color_box, gi=i, glist=g):
                 col = colorchooser.askcolor(color=cb[0],
@@ -1589,21 +1881,24 @@ class SettingsWindow(ctk.CTkToplevel):
             entries.append(color_box)  # store ref so save can read it
 
             self._grp_entries.append((i, entries))
-            ctk.CTkButton(row, text="🗑", width=28, height=28,
+            _bank_del_btn = ctk.CTkButton(row, text="🗑", width=28, height=28,
                           corner_radius=4, fg_color=C["surface"],
                           hover_color=C["red_dim"],
-                          command=lambda idx=i: self._del_bank(idx)
-                          ).pack(side="right", padx=4)
-            ctk.CTkButton(row, text="↓", width=24, height=28,
+                          command=lambda idx=i: self._del_bank(idx))
+            _bank_del_btn.pack(side="right", padx=4)
+            add_tooltip(_bank_del_btn, "Delete this bank")
+            _bank_down_btn = ctk.CTkButton(row, text="↓", width=24, height=28,
                           corner_radius=4, fg_color=C["surface"],
                           hover_color=C["btn_hover"],
-                          command=lambda idx=i: self._move_bank(idx, 1)
-                          ).pack(side="right", padx=1)
-            ctk.CTkButton(row, text="↑", width=24, height=28,
+                          command=lambda idx=i: self._move_bank(idx, 1))
+            _bank_down_btn.pack(side="right", padx=1)
+            add_tooltip(_bank_down_btn, "Move bank down")
+            _bank_up_btn = ctk.CTkButton(row, text="↑", width=24, height=28,
                           corner_radius=4, fg_color=C["surface"],
                           hover_color=C["btn_hover"],
-                          command=lambda idx=i: self._move_bank(idx, -1)
-                          ).pack(side="right", padx=1)
+                          command=lambda idx=i: self._move_bank(idx, -1))
+            _bank_up_btn.pack(side="right", padx=1)
+            add_tooltip(_bank_up_btn, "Move bank up")
 
     def _add_bank(self):
         self.cfg.config["soundboard_groups"].append(
@@ -1643,6 +1938,23 @@ class SettingsWindow(ctk.CTkToplevel):
         other_start = _offset(other)
         other_size  = grps[other].get("rows", 2) * grps[other].get("cols", 8)
 
+        # Defensive guard: if soundboard_groups metadata and the actual
+        # slots list have gotten out of sync (e.g. a stale/edited config),
+        # bail out cleanly instead of crashing with an IndexError.
+        needed = max(idx_start + idx_size, other_start + other_size)
+        if needed > len(slots):
+            log.warning(
+                "ui_dialogs.py:_move_bank: soundboard slot count (%d) is "
+                "smaller than what soundboard_groups expects (%d) - "
+                "aborting reorder instead of crashing.",
+                len(slots), needed)
+            messagebox.showwarning(
+                "Soundboard",
+                "Couldn't reorder banks: the soundboard slot data looks "
+                "out of sync with the bank list. No changes were made.\n"
+                "Try re-saving the Soundboard settings once to resync.")
+            return
+
         # Extract both banks' slots
         idx_slots   = slots[idx_start:   idx_start   + idx_size]
         other_slots = slots[other_start: other_start + other_size]
@@ -1674,10 +1986,13 @@ class SettingsWindow(ctk.CTkToplevel):
         ("pinned_8", "Pinned Button 8"),
         ("go_live", "GO LIVE / END LIVE"),
         ("cough", "COUGH (Push-to-Talk Mute)"),
-        ("break_on", "BREAK (Mute + Fade Up)"),
-        ("break_off", "BACK (Return from Break)"),
+        ("ptt_duck", "PTT DUCK (Hold to Duck)"),
+        ("lock_duck", "LOCK DUCK (Toggle Duck)"),
         ("panic", "PANIC (Stop All)"),
-        ("queue_play", "Queue Play/Pause"),
+        ("pause_all", "Pause/Resume All Audio"),
+        ("stop_all", "Stop All Audio"),
+        ("queue_play", "Deck Play/Pause (Last Active)"),
+        ("queue_play_b", "Deck B Play/Pause"),
         ("queue_next", "Queue Next Track"),
         ("record_toggle", "Start/Stop Recording"),
         ("countdown_toggle", "Countdown Start/Stop"),
@@ -1686,6 +2001,21 @@ class SettingsWindow(ctk.CTkToplevel):
         ("mini_mode", "Toggle Mini Mode"),
         ("gold_moment", "Gold Moment"),
         ("timestamp", "Add Timestamp"),
+        ("bank_prev", "Soundboard: Previous Bank"),
+        ("bank_next", "Soundboard: Next Bank"),
+        ("deck_a_prev", "Deck A Previous Track"),
+        ("deck_a_next", "Deck A Next Track"),
+        ("deck_b_prev", "Deck B Previous Track"),
+        ("deck_b_next", "Deck B Next Track"),
+        ("recorder_play", "Recorder: Play"),
+        ("recorder_stop", "Recorder: Stop"),
+        ("recorder_loop", "Recorder: Toggle Loop"),
+        ("recorder_fx_chipmunk", "Recorder FX: Chipmunk"),
+        ("recorder_fx_deep", "Recorder FX: Deep"),
+        ("recorder_fx_reverb", "Recorder FX: Reverb"),
+        ("recorder_fx_echo", "Recorder FX: Echo"),
+        ("recorder_fx_lofi", "Recorder FX: Lo-Fi"),
+        ("recorder_fx_reverse", "Recorder FX: Reverse"),
     ]
 
     HOTKEY_DEFAULTS = {
@@ -1744,11 +2074,12 @@ class SettingsWindow(ctk.CTkToplevel):
             entry.bind("<Key>", lambda e, aid=action_id: self._hk_on_key(e, aid))
             self._hk[action_id] = entry
 
-            ctk.CTkButton(row, text="✕", width=28, height=26,
+            _hk_clear_btn = ctk.CTkButton(row, text="✕", width=28, height=26,
                           fg_color=C["btn"], hover_color=C["red_dim"],
                           font=ctk.CTkFont("Segoe UI", 10),
-                          command=lambda aid=action_id: self._hk_clear_one(aid)
-                          ).pack(side="left", padx=2)
+                          command=lambda aid=action_id: self._hk_clear_one(aid))
+            _hk_clear_btn.pack(side="left", padx=2)
+            add_tooltip(_hk_clear_btn, "Clear this hotkey")
 
         # Button bar
         btn_frame = ctk.CTkFrame(p, fg_color="transparent")
@@ -1837,6 +2168,574 @@ class SettingsWindow(ctk.CTkToplevel):
             if action_id in self.HOTKEY_DEFAULTS:
                 entry.insert(0, self.HOTKEY_DEFAULTS[action_id])
 
+    # ── MIDI tab ──────────────────────────────────────────────────
+
+    def _tab_midi(self, p):
+        import copy as _copy
+        self._midi_mappings   = _copy.deepcopy(self.cfg.config.get("midi_mappings", {}))
+        self._midi_learn_btns = {}
+        self._midi_map_lbls   = {}
+
+        hdr = ctk.CTkFrame(p, fg_color="transparent")
+        hdr.pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(hdr, text="🎹  MIDI Controller",
+                     font=ctk.CTkFont("Segoe UI", 12, "bold"),
+                     text_color=C["amber"]).pack(side="left")
+
+        if not HAS_MIDI:
+            ctk.CTkLabel(
+                p, text="MIDI support isn't installed. Run:\n"
+                        "  pip install mido\n"
+                        "then restart the app.",
+                font=ctk.CTkFont("Segoe UI", 11),
+                text_color=C["red_dim"], justify="left"
+            ).pack(padx=12, pady=8, anchor="w")
+            return
+
+        # Input device row
+        in_row = ctk.CTkFrame(p, fg_color="transparent")
+        in_row.pack(fill="x", padx=12, pady=(4, 2))
+        ctk.CTkLabel(in_row, text="MIDI Input:",
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text_dim"], width=100, anchor="w"
+                     ).pack(side="left", padx=(0, 6))
+
+        in_devices = ["— none —"] + MidiManager.list_input_ports()
+        saved_in = self.cfg.config.get("midi_input_device", "")
+        cur_in = saved_in if saved_in in in_devices else "— none —"
+        self._midi_in_var = ctk.StringVar(value=cur_in)
+        ctk.CTkOptionMenu(
+            in_row, values=in_devices, variable=self._midi_in_var,
+            width=240, height=26,
+            font=ctk.CTkFont("Segoe UI", 10),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"],
+            dropdown_fg_color=C["surface"],
+            dropdown_hover_color=C["elevated"]
+        ).pack(side="left", padx=(0, 12))
+
+        self._midi_enabled_var = ctk.BooleanVar(
+            value=self.cfg.config.get("midi_enabled", False))
+        ctk.CTkCheckBox(in_row, text="Enabled",
+                        variable=self._midi_enabled_var,
+                        font=ctk.CTkFont("Segoe UI", 11)
+                        ).pack(side="left", padx=(0, 12))
+
+        self._midi_status_lbl = ctk.CTkLabel(
+            in_row, text="", font=ctk.CTkFont("Segoe UI", 10))
+        self._midi_status_lbl.pack(side="right")
+        self._midi_refresh_status()
+
+        # Output device row (for LED feedback) — often a DIFFERENT port
+        # name than input with loopback tools like loopMIDI/MIDI-OX,
+        # unlike a directly-connected USB controller where Windows
+        # shows one name for both directions.
+        out_row = ctk.CTkFrame(p, fg_color="transparent")
+        out_row.pack(fill="x", padx=12, pady=(0, 4))
+        ctk.CTkLabel(out_row, text="MIDI Output:",
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text_dim"], width=100, anchor="w"
+                     ).pack(side="left", padx=(0, 6))
+
+        out_devices = ["— none —"] + MidiManager.list_output_ports()
+        saved_out = self.cfg.config.get("midi_output_device", "")
+        cur_out = saved_out if saved_out in out_devices else "— none —"
+        self._midi_out_var = ctk.StringVar(value=cur_out)
+        ctk.CTkOptionMenu(
+            out_row, values=out_devices, variable=self._midi_out_var,
+            width=240, height=26,
+            font=ctk.CTkFont("Segoe UI", 10),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"],
+            dropdown_fg_color=C["surface"],
+            dropdown_hover_color=C["elevated"]
+        ).pack(side="left", padx=(0, 12))
+        ctk.CTkLabel(out_row, text="(used for pad/button LED colors)",
+                     font=ctk.CTkFont("Segoe UI", 9),
+                     text_color=C["text_dim"]).pack(side="left")
+
+        mirror_row = ctk.CTkFrame(p, fg_color="transparent")
+        mirror_row.pack(fill="x", padx=12, pady=(2, 8))
+        self._midi_mirror_var = ctk.BooleanVar(
+            value=self.cfg.config.get("midi_grid_mirror_soundboard", True))
+        ctk.CTkCheckBox(
+            mirror_row, text="🎨  Grid mirrors whatever Soundboard bank is on screen",
+            variable=self._midi_mirror_var,
+            font=ctk.CTkFont("Segoe UI", 10)
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            mirror_row,
+            text="Uncheck to use the grid as plain custom buttons instead — "
+                 "every pad becomes individually assignable below, just like "
+                 "the Track and Scene buttons, with no soundboard tie-in.",
+            font=ctk.CTkFont("Segoe UI", 9), text_color=C["text_dim"],
+            wraplength=620, justify="left"
+        ).pack(anchor="w", padx=(24, 0))
+
+        # Scrollable list of action mappings
+        sf = ctk.CTkScrollableFrame(p, fg_color="transparent")
+        sf.pack(fill="both", expand=True, padx=8, pady=4)
+
+        ctk.CTkLabel(
+            sf, text="Deck/Mixer, Recorder, Pinned, and header buttons "
+                     "now have their own \"Set MIDI...\" option on the "
+                     "control itself (right-click it) — they only show "
+                     "up here once something's assigned. Use right-click "
+                     "on the control to create a new one.",
+            font=ctk.CTkFont("Segoe UI", 9), text_color=C["text_dim"],
+            wraplength=620, justify="left"
+        ).pack(anchor="w", padx=4, pady=(0, 4))
+
+        ctk.CTkLabel(sf, text="BUTTONS & PADS",
+                     font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                     text_color=C["text_dim"]
+                     ).pack(anchor="w", padx=4, pady=(4, 2))
+        # Actions below now have their OWN right-click "Set MIDI..."
+        # entry point on the actual control (deck transport, pinned
+        # buttons, header buttons, recorder, mic pitch/reverb, bank
+        # scroll). For those, only clutter this table with a row when
+        # something's actually assigned — right-click is the way to
+        # create a new one. Everything else here still has no other
+        # assignment path, so it always shows regardless of state.
+        _has_own_entry_point = {
+            "bank_prev", "bank_next", "record_toggle", "recorder_play",
+            "recorder_stop", "recorder_loop", "recorder_fx_chipmunk",
+            "recorder_fx_deep", "recorder_fx_reverb", "recorder_fx_echo",
+            "recorder_fx_lofi", "recorder_fx_reverse",
+            "deck_a_prev", "deck_a_play", "deck_a_stop", "deck_a_next",
+            "deck_b_prev", "deck_b_play", "deck_b_stop", "deck_b_next",
+            "auto_dj", "go_live", "mute_mic", "pause_all", "stop_all",
+            "pinned_1", "pinned_2", "pinned_3", "pinned_4",
+            "pinned_5", "pinned_6", "pinned_7", "pinned_8",
+        }
+        for action_id, label, mode in MIDI_NOTE_ACTIONS:
+            if (action_id in _has_own_entry_point
+                    and self._midi_mappings.get(action_id, {}).get("number") is None):
+                continue
+            self._midi_build_row(sf, action_id, label, "note", mode)
+
+        ctk.CTkLabel(sf, text="FADERS",
+                     font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                     text_color=C["text_dim"]
+                     ).pack(anchor="w", padx=4, pady=(10, 2))
+        _has_own_entry_point_cc = {"crossfader", "queue_volume",
+                                   "deck_b_volume"}
+        for action_id, label in MIDI_CC_ACTIONS:
+            if (action_id in _has_own_entry_point_cc
+                    and self._midi_mappings.get(action_id, {}).get("number") is None):
+                continue
+            self._midi_build_row(sf, action_id, label, "cc", "oneshot")
+
+        self._tab_midi_slot_section(sf)
+
+        btn_frame = ctk.CTkFrame(p, fg_color="transparent")
+        btn_frame.pack(fill="x", padx=12, pady=(4, 8))
+        ctk.CTkButton(btn_frame, text="Clear All Mappings",
+                      width=140, height=28,
+                      fg_color=C["btn"], hover_color=C["red_dim"],
+                      font=ctk.CTkFont("Segoe UI", 11),
+                      command=self._midi_clear_all).pack(side="left")
+
+    def _midi_refresh_status(self):
+        try:
+            lbl = getattr(self, "_midi_status_lbl", None)
+            if lbl is None or not lbl.winfo_exists():
+                return
+            if getattr(self.app, "midi", None) and self.app.midi.connected:
+                lbl.configure(text="● connected", text_color=C["green"])
+            else:
+                lbl.configure(text="○ not connected", text_color=C["text_dim"])
+            self.after(500, self._midi_refresh_status)
+        except Exception:
+            pass
+
+    def _midi_build_row(self, parent, action_id, label, mtype, mode="toggle"):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=2)
+
+        ctk.CTkLabel(row, text=label, width=190,
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text"], anchor="w"
+                     ).pack(side="left", padx=(4, 0))
+
+        m = self._midi_mappings.get(action_id)
+        map_lbl = ctk.CTkLabel(
+            row, text=self._midi_fmt_mapping(m), width=80,
+            font=ctk.CTkFont("Courier New", 10),
+            text_color=C["green"] if m else C["text_dim"])
+        map_lbl.pack(side="left", padx=4)
+        self._midi_map_lbls[action_id] = map_lbl
+
+        learn_btn = ctk.CTkButton(
+            row, text="Learn", width=70, height=26,
+            fg_color=C["blue_mid"], hover_color=lighten(C["blue_mid"], 1.2),
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=lambda: self._midi_start_learn(action_id, mtype))
+        learn_btn.pack(side="left", padx=2)
+        self._midi_learn_btns[action_id] = learn_btn
+        add_tooltip(learn_btn,
+                    "Click, then press the pad/button on your\n"
+                    "controller to assign it")
+
+        _midi_clear_btn = ctk.CTkButton(row, text="✕", width=24, height=26,
+                      fg_color=C["btn"], hover_color=C["red_dim"],
+                      font=ctk.CTkFont("Segoe UI", 10),
+                      command=lambda: self._midi_clear_one(action_id))
+        _midi_clear_btn.pack(side="left", padx=(2, 8))
+        add_tooltip(_midi_clear_btn, "Clear this MIDI mapping")
+
+        # LED color pickers — every note-mapped action now gets a
+        # color, including one-shot triggers: they show off_color
+        # while idle and active_color (HELD) while physically pressed,
+        # even without a persistent on/off toggle state.
+        if mtype == "note" and PAD_COLOR:
+            _hold_actions = {"cough", "ptt_duck", "lock_duck"}
+            _btype = ("hold" if action_id in _hold_actions
+                     else "toggle" if mode == "toggle" else "push")
+            ctk.CTkButton(
+                row, text="🎛 Colors / Shortcut...", width=150, height=26,
+                fg_color=C["btn"], hover_color=C["btn_hover"],
+                font=ctk.CTkFont("Segoe UI", 10),
+                command=lambda a=action_id, l=label, bt=_btype:
+                    self._open_full_midi_dialog(a, l, bt)
+            ).pack(side="left", padx=(4, 0))
+            # Note: this opens the same Button Configuration dialog used
+            # for right-click on the actual control elsewhere in the
+            # app — numeric Bright/Blink #, Color #, for Initial/
+            # Activated/Deactivated, plus the shortcut field.
+
+    def _open_full_midi_dialog(self, action_id, label, button_type):
+        from ui_midi_learn import open_button_config_dialog
+        open_button_config_dialog(self, self.app, action_id, label,
+                                  kind="note", button_type=button_type)
+        # Refresh this tab's compact mapping label after the dialog closes
+        m = self.cfg.config.get("midi_mappings", {}).get(action_id)
+        self._midi_mappings[action_id] = m if m else self._midi_mappings.get(action_id)
+        lbl = self._midi_map_lbls.get(action_id)
+        if lbl is not None:
+            lbl.configure(text=self._midi_fmt_mapping(
+                self._midi_mappings.get(action_id)))
+
+    def _midi_set_color(self, action_id, key, color_name):
+        m = self._midi_mappings.setdefault(action_id, {})
+        m[key] = color_name
+
+    def _midi_set_color_num(self, action_id, key, num_var):
+        """A typed raw velocity number (0-127) overrides the named
+        dropdown for this color slot — matches a controller's own
+        color chart instead of our curated named subset."""
+        raw = num_var.get().strip()
+        if not raw:
+            return
+        try:
+            val = max(0, min(127, int(raw)))
+        except ValueError:
+            return
+        m = self._midi_mappings.setdefault(action_id, {})
+        m[key] = val
+
+    def _midi_fmt_mapping(self, m):
+        if not m:
+            return "Not set"
+        return (f"Note {m.get('number')}" if m.get("type") == "note"
+                else f"CC {m.get('number')}")
+
+    def _midi_start_learn(self, action_id, mtype):
+        if not HAS_MIDI:
+            return
+        midi = getattr(self.app, "midi", None)
+        if midi is None:
+            messagebox.showwarning("MIDI", "MIDI isn't available.")
+            return
+        if not midi.connected:
+            in_dev = self._midi_in_var.get()
+            out_dev = self._midi_out_var.get()
+            if not in_dev or in_dev == "— none —":
+                messagebox.showwarning("MIDI", "Select a MIDI input device first.")
+                return
+            out_dev = "" if out_dev == "— none —" else out_dev
+            if not midi.connect(in_dev, out_dev):
+                messagebox.showerror("MIDI", f"Couldn't connect to '{in_dev}'.")
+                return
+
+        btn = self._midi_learn_btns.get(action_id)
+        if btn:
+            btn.configure(text="Press/move it...",
+                          fg_color=C["amber"], text_color=C["bg"])
+
+        def _on_learned(kind, number):
+            self.after(0, lambda:
+                       self._midi_finish_learn(action_id, mtype, kind, number))
+
+        midi.start_learn(_on_learned)
+
+    def _midi_finish_learn(self, action_id, mtype, kind, number):
+        btn = self._midi_learn_btns.get(action_id)
+        if kind != mtype:
+            expected = "a button/pad" if mtype == "note" else "a fader"
+            got = "a fader" if kind == "cc" else "a button/pad"
+            if btn:
+                btn.configure(text="Learn", fg_color=C["blue_mid"],
+                              text_color=C["text"])
+            messagebox.showwarning(
+                "MIDI Learn",
+                f"That was {got}, but this action needs {expected}. "
+                f"Try again.")
+            return
+
+        existing = self._midi_mappings.get(action_id, {})
+        new_map = {"type": mtype, "number": number}
+        if "on_color" in existing:
+            new_map["on_color"] = existing["on_color"]
+        if "off_color" in existing:
+            new_map["off_color"] = existing["off_color"]
+        if "blink_speed" in existing:
+            new_map["blink_speed"] = existing["blink_speed"]
+        self._midi_mappings[action_id] = new_map
+        lbl = self._midi_map_lbls.get(action_id)
+        if lbl:
+            lbl.configure(
+                text=self._midi_fmt_mapping(self._midi_mappings[action_id]),
+                text_color=C["green"])
+        if btn:
+            btn.configure(text="Learn", fg_color=C["blue_mid"],
+                          text_color=C["text"])
+
+    def _midi_clear_one(self, action_id):
+        self._midi_mappings.pop(action_id, None)
+        lbl = self._midi_map_lbls.get(action_id)
+        if lbl:
+            lbl.configure(text="Not set", text_color=C["text_dim"])
+
+    def _midi_clear_all(self):
+        self._midi_mappings.clear()
+        for action_id, lbl in self._midi_map_lbls.items():
+            lbl.configure(text="Not set", text_color=C["text_dim"])
+
+    # ── Soundboard Pads (fixed pad -> exact slot, non-mirror mode) ──
+
+    def _bank_names(self) -> list:
+        groups = self.cfg.config.get("soundboard_groups", [])
+        names = [g.get("name", f"Bank {i+1}") for i, g in enumerate(groups)]
+        return names or ["Bank 1"]
+
+    def _tab_midi_slot_section(self, sf):
+        ctk.CTkLabel(
+            sf, text="SOUNDBOARD PADS  (used only when grid mirror is OFF)",
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            text_color=C["text_dim"]).pack(anchor="w", padx=4, pady=(10, 2))
+        ctk.CTkLabel(
+            sf,
+            text="Bind a specific grid pad to one exact soundboard slot "
+                 "— it always triggers that same sound no matter which "
+                 "bank is currently shown on screen.",
+            font=ctk.CTkFont("Segoe UI", 9), text_color=C["text_dim"],
+            wraplength=620, justify="left").pack(anchor="w", padx=4, pady=(0, 6))
+
+        self._slot_map_container = ctk.CTkFrame(sf, fg_color="transparent")
+        self._slot_map_container.pack(fill="x")
+        self._slot_map_next_id = 0
+        self._slot_map_rows = {}   # row_id -> {frame, note, vars...}
+
+        saved = self.cfg.config.get("midi_slot_mappings", [])
+        for sm in saved:
+            self._slot_map_build_row(copy.deepcopy(sm))
+
+        ctk.CTkButton(
+            sf, text="+ Add Pad Mapping", width=160, height=28,
+            fg_color=C["btn"], hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 10),
+            command=lambda: self._slot_map_build_row(
+                {"note": None, "bank": 0, "slot": 0})
+        ).pack(anchor="w", padx=4, pady=(4, 10))
+
+    def _slot_map_build_row(self, sm: dict):
+        row_id = self._slot_map_next_id
+        self._slot_map_next_id += 1
+
+        row = ctk.CTkFrame(self._slot_map_container, fg_color=C["surface"],
+                           corner_radius=4)
+        row.pack(fill="x", pady=2, padx=2)
+
+        has_note = sm.get("note") is not None
+        note_lbl = ctk.CTkLabel(
+            row, text=(f"Pad {sm['note']}" if has_note else "Not set"),
+            width=70, font=ctk.CTkFont("Courier New", 10),
+            text_color=C["green"] if has_note else C["text_dim"])
+        note_lbl.pack(side="left", padx=(6, 4))
+
+        ctk.CTkButton(
+            row, text="Learn", width=56, height=24,
+            fg_color=C["blue_mid"], hover_color=lighten(C["blue_mid"], 1.2),
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            command=lambda rid=row_id: self._slot_map_start_learn(rid)
+        ).pack(side="left", padx=2)
+
+        bank_names = self._bank_names()
+        bank_idx = sm.get("bank", 0)
+        if not (0 <= bank_idx < len(bank_names)):
+            bank_idx = 0
+        bank_var = ctk.StringVar(value=bank_names[bank_idx])
+        ctk.CTkOptionMenu(
+            row, values=bank_names, variable=bank_var,
+            width=110, height=24, font=ctk.CTkFont("Segoe UI", 9),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"], dropdown_fg_color=C["surface"],
+            command=lambda v, rid=row_id: self._slot_map_bank_changed(rid, v)
+        ).pack(side="left", padx=4)
+
+        try:
+            start, count = self.cfg.bank_range(bank_idx)
+        except Exception:
+            count = 16
+        count = max(1, count)
+        slot_choices = [str(i + 1) for i in range(count)]
+        cur_slot = sm.get("slot", 0)
+        if not (0 <= cur_slot < count):
+            cur_slot = 0
+        slot_var = ctk.StringVar(value=str(cur_slot + 1))
+        ctk.CTkOptionMenu(
+            row, values=slot_choices, variable=slot_var,
+            width=60, height=24, font=ctk.CTkFont("Segoe UI", 9),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"], dropdown_fg_color=C["surface"]
+        ).pack(side="left", padx=4)
+
+        color_names = list(PAD_COLOR.keys()) or ["green"]
+        ctk.CTkLabel(row, text="ON:", font=ctk.CTkFont("Segoe UI", 9),
+                     text_color=C["text_dim"]).pack(side="left", padx=(6, 2))
+        on_var = ctk.StringVar(value=sm.get("on_color", "green"))
+        ctk.CTkOptionMenu(
+            row, values=color_names, variable=on_var,
+            width=70, height=24, font=ctk.CTkFont("Segoe UI", 9),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"], dropdown_fg_color=C["surface"]
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkLabel(row, text="OFF:", font=ctk.CTkFont("Segoe UI", 9),
+                     text_color=C["text_dim"]).pack(side="left", padx=(0, 2))
+        off_var = ctk.StringVar(value=sm.get("off_color", "off"))
+        ctk.CTkOptionMenu(
+            row, values=color_names, variable=off_var,
+            width=70, height=24, font=ctk.CTkFont("Segoe UI", 9),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"], dropdown_fg_color=C["surface"]
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkLabel(row, text="Blink:", font=ctk.CTkFont("Segoe UI", 9),
+                     text_color=C["text_dim"]).pack(side="left", padx=(0, 2))
+        blink_var = ctk.StringVar(value=sm.get("blink_speed", "solid"))
+        ctk.CTkOptionMenu(
+            row, values=BLINK_SPEED_ORDER, variable=blink_var,
+            width=70, height=24, font=ctk.CTkFont("Segoe UI", 9),
+            fg_color=C["btn"], button_color=C["btn"],
+            button_hover_color=C["btn_hover"], dropdown_fg_color=C["surface"]
+        ).pack(side="left", padx=(0, 6))
+
+        _slotmap_rm_btn = ctk.CTkButton(
+            row, text="✕", width=24, height=24,
+            fg_color=C["btn"], hover_color=C["red_dim"],
+            font=ctk.CTkFont("Segoe UI", 10),
+            command=lambda rid=row_id: self._slot_map_remove_row(rid)
+        )
+        _slotmap_rm_btn.pack(side="left", padx=(4, 6))
+        add_tooltip(_slotmap_rm_btn, "Remove this row")
+
+        self._slot_map_rows[row_id] = {
+            "frame": row, "note": sm.get("note"), "note_lbl": note_lbl,
+            "bank_var": bank_var, "slot_var": slot_var,
+            "on_var": on_var, "off_var": off_var, "blink_var": blink_var,
+        }
+
+    def _slot_map_bank_changed(self, row_id, bank_name):
+        """Bank changed — rebuild this row so the slot dropdown's
+        choices match the newly selected bank's actual slot count."""
+        sm = self._slot_map_row_to_dict(row_id)
+        bank_names = self._bank_names()
+        sm["bank"] = (bank_names.index(bank_name)
+                      if bank_name in bank_names else 0)
+        sm["slot"] = 0
+        self._slot_map_remove_row(row_id)
+        self._slot_map_build_row(sm)
+
+    def _slot_map_row_to_dict(self, row_id) -> dict:
+        r = self._slot_map_rows.get(row_id, {})
+        bank_names = self._bank_names()
+        bank_name  = r["bank_var"].get() if "bank_var" in r else bank_names[0]
+        bank_idx   = (bank_names.index(bank_name)
+                     if bank_name in bank_names else 0)
+        try:
+            slot_1based = int(r["slot_var"].get()) if "slot_var" in r else 1
+        except (ValueError, TypeError):
+            slot_1based = 1
+        return {
+            "note":        r.get("note"),
+            "bank":        bank_idx,
+            "slot":        max(0, slot_1based - 1),
+            "on_color":    r["on_var"].get()   if "on_var"   in r else "green",
+            "off_color":   r["off_var"].get()  if "off_var"  in r else "off",
+            "blink_speed": r["blink_var"].get() if "blink_var" in r else "solid",
+        }
+
+    def _slot_map_start_learn(self, row_id):
+        if not HAS_MIDI:
+            return
+        midi = getattr(self.app, "midi", None)
+        if midi is None:
+            messagebox.showwarning("MIDI", "MIDI isn't available.")
+            return
+        if not midi.connected:
+            in_dev  = self._midi_in_var.get()
+            out_dev = self._midi_out_var.get()
+            if not in_dev or in_dev == "— none —":
+                messagebox.showwarning(
+                    "MIDI", "Select a MIDI input device first.")
+                return
+            out_dev = "" if out_dev == "— none —" else out_dev
+            if not midi.connect(in_dev, out_dev):
+                messagebox.showerror("MIDI", f"Couldn't connect to '{in_dev}'.")
+                return
+
+        r = self._slot_map_rows.get(row_id)
+        if r and r.get("note_lbl"):
+            r["note_lbl"].configure(text="Press pad...", text_color=C["amber"])
+
+        def _on_learned(kind, number):
+            self.after(0, lambda:
+                       self._slot_map_finish_learn(row_id, kind, number))
+        midi.start_learn(_on_learned)
+
+    def _slot_map_finish_learn(self, row_id, kind, number):
+        r = self._slot_map_rows.get(row_id)
+        if not r:
+            return
+        if kind != "note":
+            r["note_lbl"].configure(text="Not set", text_color=C["text_dim"])
+            messagebox.showwarning(
+                "MIDI Learn", "That was a fader, not a pad. Try again.")
+            return
+        r["note"] = number
+        r["note_lbl"].configure(text=f"Pad {number}", text_color=C["green"])
+
+    def _slot_map_remove_row(self, row_id):
+        r = self._slot_map_rows.pop(row_id, None)
+        if r and r.get("frame"):
+            try:
+                r["frame"].destroy()
+            except Exception:
+                pass
+
+    def _collect_slot_mappings(self) -> list:
+        """Called on Save & Close — only rows with a learned pad note
+        are kept; a row started but never assigned a pad is dropped
+        rather than saved as a dead/incomplete mapping."""
+        out = []
+        for row_id, r in self._slot_map_rows.items():
+            if r.get("note") is None:
+                continue
+            out.append(self._slot_map_row_to_dict(row_id))
+        return out
+
     # ── Visual tab ────────────────────────────────────────────────
 
     # ── Mic tab ─────────────────────────────────
@@ -1881,12 +2780,13 @@ class SettingsWindow(ctk.CTkToplevel):
             ue = ctk.CTkEntry(row, width=260, placeholder_text="https://")
             ue.insert(0, s.get("url", ""))
             ue.pack(side="left", padx=(0, 4), pady=4)
-            ctk.CTkButton(row, text="🗑", width=28, height=28,
+            _web_del_btn = ctk.CTkButton(row, text="🗑", width=28, height=28,
                           corner_radius=4,
                           fg_color=C["surface"],
                           hover_color=C["red_dim"],
-                          command=lambda ii=i: self._del_website(ii)
-                          ).pack(side="right", padx=4)
+                          command=lambda ii=i: self._del_website(ii))
+            _web_del_btn.pack(side="right", padx=4)
+            add_tooltip(_web_del_btn, "Delete this website")
             self._web_entries.append((le, ue))
 
     def _add_website(self):
@@ -2356,9 +3256,11 @@ class SettingsWindow(ctk.CTkToplevel):
                             p_bg = widget.master.cget("bg")
                             if p_bg == _col("surface") or "surface" in str(p_bg):
                                 widget.master.configure(bg=_col("surface"))
-                    except Exception:
+                    except Exception as e:
+                        log.warning("ui_dialogs.py:_update_preview: %s", e)
                         pass
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_update_preview: %s", e)
             pass
 
     def _on_theme_select(self):
@@ -2382,7 +3284,8 @@ class SettingsWindow(ctk.CTkToplevel):
         try:
             self._primary_swatch.configure(bg=self._derive_primary)
             self._secondary_swatch.configure(bg=self._derive_secondary)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_refresh_custom_editor_from_config: %s", e)
             pass
         # Update advanced grid if it exists
         for key in list(self._custom_color_vars.keys()):
@@ -2601,11 +3504,11 @@ class SettingsWindow(ctk.CTkToplevel):
             value=self.cfg.config.get("discord_webhook", ""))
         ctk.CTkEntry(sf, textvariable=self._discord_url,
                      width=450).pack(padx=12, anchor="w")
-        self._lbl(sf, "Message:")
+        self._lbl(sf, "Message ({url} = Prankcast link):")
         self._discord_msg = ctk.StringVar(
             value=self.cfg.config.get(
                 "discord_message",
-                "🎙 We're LIVE! Tune in now!"))
+                "🧊 IceCat is LIVE on Prankcast! {url}"))
         ctk.CTkEntry(sf, textvariable=self._discord_msg,
                      width=450).pack(padx=12, anchor="w")
 
@@ -2660,7 +3563,7 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(p, text=f"{APP_NAME}  v{VERSION}",
                      font=ctk.CTkFont("Segoe UI", 13, "bold"),
                      text_color=C["amber"]).pack()
-        ctk.CTkLabel(p, text=self.cfg.config.get("show_name", "My Show"),
+        ctk.CTkLabel(p, text=SHOW_NAME,
                      font=ctk.CTkFont("Segoe UI", 11),
                      text_color=C["text_dim"]).pack(pady=4)
 
@@ -2679,10 +3582,9 @@ class SettingsWindow(ctk.CTkToplevel):
             command=lambda: self._open_help(in_app=False)
         ).pack(side="left", padx=4)
 
-        ctk.CTkButton(p, text="🌐  GitHub Repository",
+        ctk.CTkButton(p, text="🎙  Prankcast Profile",
                       fg_color=C["surface"],
-                      command=lambda: webbrowser.open(
-                          "https://github.com/ColdKittyIce/BroadcastBackpack")
+                      command=lambda: webbrowser.open(PRANKCAST_URL)
                       ).pack(pady=4)
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(pady=4)
@@ -2809,28 +3711,61 @@ class SettingsWindow(ctk.CTkToplevel):
                     self._stream_attempts_var.get())
             except ValueError:
                 pass
+        if hasattr(self, "_stream_mask_var"):
+            c["stream_mask_numbers"] = self._stream_mask_var.get()
+            # Keep the log panel's button icon and any visible entries
+            # in sync immediately, without requiring a restart.
+            try:
+                sl = self.app.right_panel.session_log
+                sl._mask_btn.configure(
+                    text=sl._mask_icon(),
+                    fg=C["amber"] if c["stream_mask_numbers"] else C["text_dim"])
+                sl._refresh_log_display()
+            except Exception as e:
+                log.warning("ui_dialogs.py:_save mask sync: %s", e)
         # Push updated config to streaming engine
         try:
             self.app.stream.update_config(c)
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_save: %s", e)
             pass
 
         # Show
         c["show_name"]      = self._show_name.get().strip()
+        c["prankcast_username"] = self._prankcast_username.get().strip() or "icecat"
         try:
             c["episode_number"] = int(self._ep_num.get())
         except ValueError:
             pass
         c["title_template"] = self._title_tmpl.get().strip()
+        c["prankcast_url"]  = self._pc_url.get().strip()
         tabs = [t.strip() for t in self._note_tabs.get().split(",") if t.strip()]
         if tabs:
             c["note_tabs"] = tabs
 
         # Audio
-        new_out = self._out_dev.get()
-        old_out = c.get("audio_output_device", "Default (System)")
-        c["audio_output_device"] = new_out
-        c["audio_input_device"]  = self._in_dev.get()
+        new_out = c.get("audio_output_device", "Default (System)")
+        old_out = new_out
+        if hasattr(self, "_out_dev"):
+            new_out = self._out_dev.get()
+            old_out = c.get("audio_output_device", "Default (System)")
+            c["audio_output_device"] = new_out
+        if hasattr(self, "_in_dev"):
+            c["audio_input_device"]  = self._in_dev.get()
+        if hasattr(self, "_audio_mode"):
+            c["audio_setup_mode"]    = self._audio_mode.get()
+        if hasattr(self, "_mic_proc_out_dev"):
+            new_proc_out = self._mic_proc_out_dev.get()
+            mp_cfg = c.setdefault("mic_processing", {})
+            mp_cfg["output_device"] = (
+                "" if new_proc_out == "— select device —" else new_proc_out)
+            try:
+                if (self.app is not None
+                        and getattr(self.app, "mic_processor", None) is not None
+                        and self.app.mic_processor.is_running):
+                    self.app.set_mic_processing_enabled(True)  # restart with new device
+            except Exception as e:
+                log.warning("ui_dialogs.py:_save mic_processing output: %s", e)
         c["recordings_folder"]   = self._rec_folder
         c["recording_format"]    = self._rec_fmt.get()
         try:
@@ -2861,7 +3796,8 @@ class SettingsWindow(ctk.CTkToplevel):
         c["board_gain_db"] = self._board_gain_var.get()
         try:
             self.app.audio.set_board_gain_db(c["board_gain_db"])
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_save: %s", e)
             pass
         
         groups = []
@@ -2877,6 +3813,35 @@ class SettingsWindow(ctk.CTkToplevel):
                            "color": entries[3][0] if len(entries) > 3
                                     else existing.get("color", "")})
         if groups:
+            # ── Enforce the soundboard slot cap on the metadata BEFORE
+            #    resizing the slot array, so soundboard_groups and the
+            #    actual slots list never disagree on total capacity. ──
+            MAX_SOUNDBOARD_SLOTS = 4092  # matches audio.SOUNDBOARD_MAX_SLOTS
+
+            def _shrink_bank_to(g, target_size):
+                while g["rows"] * g["cols"] > target_size and g["cols"] > 1:
+                    g["cols"] -= 1
+                while g["rows"] * g["cols"] > target_size and g["rows"] > 1:
+                    g["rows"] -= 1
+
+            total_capacity = sum(g["rows"] * g["cols"] for g in groups)
+            if total_capacity > MAX_SOUNDBOARD_SLOTS:
+                overflow = total_capacity - MAX_SOUNDBOARD_SLOTS
+                for g in reversed(groups):
+                    if overflow <= 0:
+                        break
+                    size = g["rows"] * g["cols"]
+                    reducible = size - 1  # never shrink below 1x1
+                    reduce_by = min(overflow, reducible)
+                    if reduce_by > 0:
+                        _shrink_bank_to(g, size - reduce_by)
+                        overflow -= reduce_by
+                messagebox.showwarning(
+                    "Soundboard Capacity",
+                    f"Total soundboard slots exceeded the "
+                    f"{MAX_SOUNDBOARD_SLOTS}-slot limit.\n"
+                    f"One or more banks were automatically shrunk to fit.")
+
             # ── Resize slot array bank-by-bank so adjacent banks don't shift ──
             old_groups = c["soundboard_groups"]
             slots      = c["soundboard"]
@@ -2924,8 +3889,9 @@ class SettingsWindow(ctk.CTkToplevel):
                                   "hotkey": "",
                                   "fx": _copy.deepcopy(DEFAULT_FX)})
 
-            # Cap at 508
-            del slots[508:]
+            # Safety net only — the clamp above already keeps groups within
+            # MAX_SOUNDBOARD_SLOTS, so this should be a no-op in practice.
+            del slots[MAX_SOUNDBOARD_SLOTS:]
             c["soundboard_groups"] = groups
 
         # Hotkeys
@@ -2937,20 +3903,93 @@ class SettingsWindow(ctk.CTkToplevel):
             elif key in c["hotkeys"]:
                 del c["hotkeys"][key]
 
+        # MIDI
+        if hasattr(self, "_midi_in_var"):
+            new_in  = self._midi_in_var.get()
+            new_in  = "" if new_in == "— none —" else new_in
+            new_out = self._midi_out_var.get()
+            new_out = "" if new_out == "— none —" else new_out
+            old_in           = c.get("midi_input_device", "")
+            old_out          = c.get("midi_output_device", "")
+            old_midi_enabled = c.get("midi_enabled", False)
+            new_midi_enabled = self._midi_enabled_var.get()
+
+            c["midi_input_device"]  = new_in
+            c["midi_output_device"] = new_out
+            c["midi_enabled"]       = new_midi_enabled
+            c["midi_mappings"]      = self._midi_mappings
+            c["midi_grid_mirror_soundboard"] = self._midi_mirror_var.get()
+            if hasattr(self, "_slot_map_rows"):
+                c["midi_slot_mappings"] = self._collect_slot_mappings()
+            try:
+                if new_midi_enabled and new_in:
+                    # Only tear down and reopen the connection if the
+                    # device or enabled state actually changed, or we
+                    # weren't already connected. Reconnecting on every
+                    # save (even just to update mappings) closes and
+                    # immediately reopens the same port, which can
+                    # race the OS/driver actually releasing the old
+                    # handle and fail with "already opened" — even
+                    # though it's our own prior connection.
+                    needs_reconnect = (
+                        new_midi_enabled != old_midi_enabled or
+                        new_in != old_in or new_out != old_out or
+                        not self.app.midi.connected)
+                    if needs_reconnect:
+                        self.app.midi.connect(new_in, new_out)
+                    self.app.register_midi()
+                else:
+                    self.app.midi.disconnect()
+            except Exception as e:
+                log.warning("ui_dialogs.py:_save MIDI: %s", e)
+
         # Websites
         self._save_websites()
 
         # Mic
         if hasattr(self, "_mic_dev"):
             new_mic = self._mic_dev.get()
-            c["mic_input_device"] = new_mic
-            # Reinit MicManager with new device
-            try:
-                self.app.mic.reinit(new_mic)
-            except Exception:
-                pass
+            proceed = True
+            if self._looks_like_output_bus(new_mic):
+                proceed = messagebox.askyesno(
+                    "Check Mic Input Device",
+                    f"'{new_mic}' looks like a Voicemeeter OUTPUT bus, "
+                    f"not a physical microphone.\n\n"
+                    f"Mic Input Device should be your actual mic — if you "
+                    f"meant to set the recorder capture device instead, "
+                    f"that's the separate setting above it.\n\n"
+                    f"Save it as-is anyway?")
+            if proceed:
+                c["mic_input_device"] = new_mic
+                # Reinit MicManager with new device
+                try:
+                    self.app.mic.reinit(new_mic)
+                except Exception as e:
+                    log.warning("ui_dialogs.py:_save: %s", e)
+                    pass
         if hasattr(self, "_duck_level"):
-            c["mic_duck_level"] = round(self._duck_level.get(), 2)
+            c["mic_duck_level"]     = round(self._duck_level.get(), 2)
+        c["mic_duck_fade_secs"] = round(self._duck_fade.get(), 1)
+
+        # Auto Sound Leveling
+        if hasattr(self, "_loudness_enabled_var"):
+            c["auto_loudness_enabled"] = bool(self._loudness_enabled_var.get())
+            raw = self._loudness_target_var.get().strip()
+            try:
+                target = float(raw)
+                if -40.0 <= target <= 0.0:
+                    c["loudness_target_lufs"] = target
+                else:
+                    messagebox.showwarning(
+                        "Auto Sound Leveling",
+                        f"Target LUFS should be between -40 and 0 — "
+                        f"'{raw}' is out of range, keeping the previous "
+                        f"value ({c.get('loudness_target_lufs', -16.0)}).")
+            except ValueError:
+                messagebox.showwarning(
+                    "Auto Sound Leveling",
+                    f"'{raw}' isn't a valid number — keeping the previous "
+                    f"target LUFS ({c.get('loudness_target_lufs', -16.0)}).")
 
         # Visual
         new_theme = self._theme.get()
@@ -3009,7 +4048,8 @@ class SettingsWindow(ctk.CTkToplevel):
         self.app.apply_bg_color()
         try:
             self.app.soundboard.full_refresh()
-        except Exception:
+        except Exception as e:
+            log.warning("ui_dialogs.py:_save: %s", e)
             pass
 
         # Apply theme changes without restart
@@ -3020,3 +4060,289 @@ class SettingsWindow(ctk.CTkToplevel):
         self.destroy()
 
 
+
+
+# ═══════════════════════════════════════════════════════════════
+# WEBSITE EDITOR
+# ═══════════════════════════════════════════════════════════════
+
+class WebsiteEditor(ctk.CTkToplevel):
+    """
+    Edits cfg.config[key] — a list of {"label": str, "url": str} dicts.
+
+    Features:
+      • Add / Edit / Delete rows
+      • Drag-to-reorder (Up / Down buttons)
+      • Import from .txt file: each non-empty line becomes an entry;
+        label is auto-derived from the domain (no review step)
+    """
+
+    def __init__(self, parent, cfg, key: str, title: str = "Edit Websites",
+                 on_close=None):
+        super().__init__(parent)
+        self.cfg       = cfg
+        self.key       = key
+        self.on_close  = on_close
+        self._entries: list[dict] = []   # working copy: [{"label","url"}]
+        self._rows:    list       = []   # tk row frames
+
+        self.title(title)
+        self.resizable(True, True)
+        self.geometry("520x440")
+        self.configure(fg_color=C["bg"])
+        self.attributes("-topmost", True)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        self._load()
+        self._build()
+        self._populate()
+
+    # ── Data ─────────────────────────────────────────────────────
+
+    def _load(self):
+        raw = self.cfg.config.get(self.key, [])
+        self._entries = [dict(r) for r in raw]   # shallow copy per entry
+
+    def _save(self):
+        self.cfg.config[self.key] = [dict(e) for e in self._entries]
+        self.cfg.save()
+
+    # ── Build UI ─────────────────────────────────────────────────
+
+    def _build(self):
+        # ── Toolbar ───────────────────────────────────────────────
+        bar = tk.Frame(self, bg=C["bg2"])
+        bar.pack(fill="x", padx=6, pady=(6, 0))
+
+        BBTN = dict(height=26, corner_radius=5,
+                    font=ctk.CTkFont("Segoe UI", 10, "bold"),
+                    fg_color=C["btn"], hover_color=C["btn_hover"],
+                    text_color=C["text"])
+
+        ctk.CTkButton(bar, text="+ Add",    width=64,  command=self._add,    **BBTN).pack(side="left", padx=(0, 3))
+        ctk.CTkButton(bar, text="📂 Import .txt", width=110, command=self._import_txt, **BBTN).pack(side="left", padx=(0, 3))
+        ctk.CTkButton(bar, text="🗑 Delete", width=76, command=self._delete_sel,
+                      fg_color=C["red_dim"], hover_color=C["red"],
+                      text_color=C["text_hi"],
+                      height=26, corner_radius=5,
+                      font=ctk.CTkFont("Segoe UI", 10, "bold")).pack(side="right")
+        _mv_down_btn = ctk.CTkButton(bar, text="▼", width=32, command=self._move_down, **BBTN)
+        _mv_down_btn.pack(side="right", padx=(0, 2))
+        add_tooltip(_mv_down_btn, "Move selected item down")
+        _mv_up_btn = ctk.CTkButton(bar, text="▲", width=32, command=self._move_up,   **BBTN)
+        _mv_up_btn.pack(side="right", padx=(0, 2))
+        add_tooltip(_mv_up_btn, "Move selected item up")
+
+        # ── Column headers ────────────────────────────────────────
+        hdr = tk.Frame(self, bg=C["bg2"])
+        hdr.pack(fill="x", padx=6, pady=(4, 0))
+        tk.Label(hdr, text="Label", bg=C["bg2"], fg=C["text_dim"],
+                 font=("Segoe UI", 9, "bold"), width=16,
+                 anchor="w").pack(side="left", padx=(24, 0))
+        tk.Label(hdr, text="URL",   bg=C["bg2"], fg=C["text_dim"],
+                 font=("Segoe UI", 9, "bold"),
+                 anchor="w").pack(side="left", padx=(8, 0))
+
+        # ── Scrollable list ───────────────────────────────────────
+        self._scroll = ctk.CTkScrollableFrame(
+            self, fg_color=C["bg"], corner_radius=0)
+        self._scroll.pack(fill="both", expand=True, padx=6, pady=4)
+
+        # ── Bottom buttons ────────────────────────────────────────
+        foot = tk.Frame(self, bg=C["bg"])
+        foot.pack(fill="x", padx=6, pady=(0, 8))
+
+        ctk.CTkButton(foot, text="Save & Close", width=120, height=30,
+                      corner_radius=6,
+                      font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                      fg_color=C["blue_mid"], hover_color=C["blue_light"],
+                      text_color=C["text_hi"],
+                      command=self._save_and_close).pack(side="right")
+        ctk.CTkButton(foot, text="Cancel", width=80, height=30,
+                      corner_radius=6,
+                      font=ctk.CTkFont("Segoe UI", 11),
+                      fg_color=C["btn"], hover_color=C["btn_hover"],
+                      text_color=C["text"],
+                      command=self._close).pack(side="right", padx=(0, 6))
+
+    # ── Row rendering ─────────────────────────────────────────────
+
+    def _populate(self):
+        for w in self._scroll.winfo_children():
+            w.destroy()
+        self._rows = []
+
+        for i, entry in enumerate(self._entries):
+            self._make_row(i, entry)
+
+    def _make_row(self, i: int, entry: dict):
+        row = tk.Frame(self._scroll, bg=C["surface"],
+                       highlightbackground=C["border"],
+                       highlightthickness=1)
+        row.pack(fill="x", pady=2)
+        row._idx = i
+
+        # Select indicator
+        sel_dot = tk.Label(row, text=" ", bg=C["surface"],
+                           font=("Segoe UI", 9), width=2)
+        sel_dot.pack(side="left")
+        row._sel_dot = sel_dot
+
+        # Label entry
+        lbl_var = tk.StringVar(value=entry.get("label", ""))
+        lbl_e = tk.Entry(row, textvariable=lbl_var,
+                         bg=C["elevated"], fg=C["text"],
+                         insertbackground=C["text"],
+                         relief="flat", bd=0, width=16,
+                         font=("Segoe UI", 10))
+        lbl_e.pack(side="left", ipady=4, ipadx=3, padx=(0, 4))
+
+        # URL entry
+        url_var = tk.StringVar(value=entry.get("url", ""))
+        url_e = tk.Entry(row, textvariable=url_var,
+                         bg=C["elevated"], fg=C["text"],
+                         insertbackground=C["text"],
+                         relief="flat", bd=0,
+                         font=("Segoe UI", 10))
+        url_e.pack(side="left", fill="x", expand=True,
+                   ipady=4, ipadx=3, padx=(0, 4))
+
+        # Wire vars back to live entry dict so no explicit "apply" step needed
+        def _lbl_changed(*_, idx=i, v=lbl_var):
+            if idx < len(self._entries):
+                self._entries[idx]["label"] = v.get()
+        def _url_changed(*_, idx=i, v=url_var):
+            if idx < len(self._entries):
+                self._entries[idx]["url"] = v.get()
+        lbl_var.trace_add("write", _lbl_changed)
+        url_var.trace_add("write", _url_changed)
+
+        # Click row to select
+        def _select(e, r=row, idx=i):
+            self._select_row(idx)
+        for w in (row, sel_dot, lbl_e, url_e):
+            w.bind("<Button-1>", _select)
+
+        self._rows.append(row)
+
+    def _select_row(self, idx: int):
+        for i, row in enumerate(self._rows):
+            sel = (i == idx)
+            bg = C["blue_mid"] if sel else C["surface"]
+            row.configure(bg=bg)
+            row._sel_dot.configure(
+                text="●" if sel else " ",
+                bg=bg,
+                fg=C["text_hi"] if sel else C["text"])
+        self._selected = idx
+
+    def _selected_idx(self) -> int | None:
+        return getattr(self, "_selected", None)
+
+    # ── Toolbar actions ───────────────────────────────────────────
+
+    def _add(self):
+        self._entries.append({"label": "New Site", "url": "https://"})
+        self._populate()
+        self._select_row(len(self._entries) - 1)
+
+    def _delete_sel(self):
+        idx = self._selected_idx()
+        if idx is None:
+            messagebox.showinfo("Select a row", "Click a row first.",
+                                parent=self)
+            return
+        if not messagebox.askyesno(
+                "Delete", f"Delete '{self._entries[idx]['label']}'?",
+                parent=self):
+            return
+        self._entries.pop(idx)
+        self._selected = None
+        self._populate()
+
+    def _move_up(self):
+        idx = self._selected_idx()
+        if idx is None or idx == 0:
+            return
+        self._entries[idx], self._entries[idx - 1] = \
+            self._entries[idx - 1], self._entries[idx]
+        self._populate()
+        self._select_row(idx - 1)
+
+    def _move_down(self):
+        idx = self._selected_idx()
+        if idx is None or idx >= len(self._entries) - 1:
+            return
+        self._entries[idx], self._entries[idx + 1] = \
+            self._entries[idx + 1], self._entries[idx]
+        self._populate()
+        self._select_row(idx + 1)
+
+    def _import_txt(self):
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="Import websites from .txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        added = 0
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    # Ensure it looks like a URL
+                    url = line if "://" in line else f"https://{line}"
+                    label = _derive_label(url)
+                    self._entries.append({"label": label, "url": url})
+                    added += 1
+        except Exception as e:
+            log.warning("WebsiteEditor._import_txt: %s", e)
+            messagebox.showerror("Import error", str(e), parent=self)
+            return
+        self._populate()
+        if added:
+            messagebox.showinfo(
+                "Imported", f"Added {added} site(s).", parent=self)
+
+    # ── Save / Close ──────────────────────────────────────────────
+
+    def _save_and_close(self):
+        self._save()
+        self._close()
+
+    def _close(self):
+        self.grab_release()
+        self.destroy()
+        if self.on_close:
+            try:
+                self.on_close()
+            except Exception as e:
+                log.warning("WebsiteEditor.on_close callback: %s", e)
+
+
+# ── Helpers ───────────────────────────────────────────────────────
+
+def _derive_label(url: str) -> str:
+    """
+    Auto-derive a human-readable label from a URL.
+    e.g. 'https://www.prankcast.com/foo' → 'Prankcast'
+    """
+    import re
+    try:
+        # Strip scheme
+        host = re.sub(r'^https?://', '', url, flags=re.IGNORECASE)
+        # Strip path and query
+        host = host.split('/')[0].split('?')[0].split('#')[0]
+        # Strip port
+        host = host.split(':')[0]
+        # Strip leading www.
+        host = re.sub(r'^www\.', '', host, flags=re.IGNORECASE)
+        # Take first segment before any dot
+        name = host.split('.')[0]
+        # Title-case it
+        return name.capitalize() if name else host
+    except Exception:
+        return url

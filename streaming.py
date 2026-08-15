@@ -1,5 +1,5 @@
 """
-streaming.py — Broadcast Backpack v6.0.0
+streaming.py — IceCat Show Companion (Experimental)
 Icecast/Shoutcast streaming engine.
 
 Captures audio from a sounddevice input (Voicemeeter virtual output),
@@ -13,7 +13,7 @@ Optional deps: pip install sounddevice lameenc
 import threading, logging, socket, base64, time
 from enum import Enum
 
-log = logging.getLogger("broadcast.stream")
+log = logging.getLogger("icecat.stream")
 
 try:
     import sounddevice as sd
@@ -78,7 +78,7 @@ class StreamEngine:
         self._connect_time    = None
         self._reconnect_count = 0
         self._thread = threading.Thread(
-            target=self._run, daemon=True, name="broadcast-stream")
+            target=self._run, daemon=True, name="icecat-stream")
         self._thread.start()
 
     def stop(self):
@@ -122,7 +122,8 @@ class StreamEngine:
             return [(i, d["name"])
                     for i, d in enumerate(sd.query_devices())
                     if d["max_input_channels"] > 0]
-        except Exception:
+        except Exception as e:
+            log.warning("streaming.py:list_input_devices: %s", e)
             return []
 
     @staticmethod
@@ -137,7 +138,8 @@ class StreamEngine:
         if self._cb:
             try:
                 self._cb(state, msg)
-            except Exception:
+            except Exception as e:
+                log.warning("streaming.py:_set_state: %s", e)
                 pass
 
     def _run(self):
@@ -169,7 +171,7 @@ class StreamEngine:
     def _stream_session(self) -> bool:
         """Attempt one streaming session. Returns True if ended cleanly."""
         cfg        = self._cfg
-        host       = cfg.get("stream_host",       "")
+        host       = cfg.get("stream_host",       "broadcast.dialtribe.com")
         port       = int(cfg.get("stream_port",   80))
         mount      = cfg.get("stream_mount",      "/live")
         user       = cfg.get("stream_user",       "source")
@@ -177,9 +179,11 @@ class StreamEngine:
         bitrate    = int(cfg.get("stream_bitrate",    128))
         samplerate = int(cfg.get("stream_samplerate", 44100))
         device     = cfg.get("stream_audio_device", None)
-        show_name  = cfg.get("show_name", "Live Broadcast")
         if device in ("default", ""):
             device = None
+        show_name  = cfg.get("show_name", "Live Show") or "Live Show"
+        show_name  = show_name.replace("\r", " ").replace("\n", " ").strip() \
+                     or "Live Show"
 
         self._set_state(StreamState.CONNECTING,
                         f"Connecting to {host}:{port}{mount}…")
@@ -258,14 +262,16 @@ class StreamEngine:
                 else:
                     try:
                         sock.close()
-                    except Exception:
+                    except Exception as e:
+                        log.warning("streaming.py:_stream_session: %s", e)
                         pass
                     sock = None
 
             except Exception as e:
                 try:
                     sock.close()
-                except Exception:
+                except Exception as e:
+                    log.warning("streaming.py:_stream_session: %s", e)
                     pass
                 sock = None
                 if method == "PUT":
@@ -281,7 +287,8 @@ class StreamEngine:
             if sock:
                 try:
                     sock.close()
-                except Exception:
+                except Exception as e:
+                    log.warning("streaming.py:_stream_session: %s", e)
                     pass
             return False
 
@@ -316,7 +323,8 @@ class StreamEngine:
                 if self._use_chunked:
                     try:
                         sock.sendall(b"0\r\n\r\n")
-                    except Exception:
+                    except Exception as e:
+                        log.warning("streaming.py:_stream_session: %s", e)
                         pass
                 clean_exit = True
 
@@ -339,6 +347,7 @@ class StreamEngine:
         if self._sock:
             try:
                 self._sock.close()
-            except Exception:
+            except Exception as e:
+                log.warning("streaming.py:_close_socket: %s", e)
                 pass
             self._sock = None

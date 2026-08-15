@@ -1,213 +1,222 @@
-<p align="center">
-  <img src="https://img.shields.io/badge/version-6.0.1-blue?style=for-the-badge" alt="Version">
-  <img src="https://img.shields.io/badge/python-3.10+-green?style=for-the-badge&logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/platform-Windows-lightgrey?style=for-the-badge&logo=windows&logoColor=white" alt="Platform">
-  <img src="https://img.shields.io/badge/license-MIT-orange?style=for-the-badge" alt="License">
-</p>
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<h1 align="center">📻 Broadcast Backpack</h1>
+# 🎒 Broadcast Backpack
 
-<p align="center">
-  <strong>All-in-one broadcast production companion</strong><br>
-  Soundboard • Music Queue • Recording • Streaming • Session Logging
-</p>
+**All-in-one live broadcast production tool for solo internet radio and prank call hosts.**
 
-<p align="center">
-  <a href="#-features">Features</a> •
-  <a href="#-installation">Installation</a> •
-  <a href="#-quick-start">Quick Start</a> •
-  <a href="#-hotkeys">Hotkeys</a> •
-  <a href="#-building-from-source">Building</a>
-</p>
+Built to replace a messy desk of open windows with one focused interface — dual-deck music player, soundboard, tape recorder, session log, mic control, Icecast streaming, live chat, call logging, and post-show marker export. All wired together and talking to each other.
+
+Built for **[The Chill With IceCat](https://prankcast.com/icecat)** — 280+ episodes of live prank calls on Prankcast. This tool runs the show.
+
+> 📺 **[Watch the feature overview on YouTube](https://youtube.com/live/D2DV7TiNq1g)**
+
+---
+
+## Download
+
+**[⬇ Download the latest Windows release](../../releases/latest)**
+
+Extract the zip and run `Broadcast_Backpack.exe` — nothing else to install. Requires Windows 10 or 11.
+
+Prefer to run from source, or want to adapt the code? See [Run from Source](#run-from-source) below.
+
+---
+
+## Screenshot
+
+![Broadcast Backpack](docs/IceCat_Screenshot.png "Main window")
+
+---
+
+## What's in v4.1
+
+- **Board Gain** — global soundboard boost (0-12 dB) so clips cut through queue music without ducking
+- **Independent volume faders** — BOARD slider (horizontal, by search) and QUEUE fader (vertical, with VU meter) with smooth fade buttons
+- **Smart Call Marker Merge** — marker export merges call start/end into single range markers with accurate duration
+- **Theme overhaul** — Classic theme now matches Windows defaults, Slate Broadcast improved for better contrast, Custom themes start from Classic colors
+- **Unified hotkeys** — all 23 hotkey actions configured in Settings → Hotkeys tab
+- **Icecast streaming** — stream directly to Prankcast from inside the Companion. GO LIVE waits for stream confirmation before starting your show timer.
+- **Pre-show checklist** — configurable readiness checklist before you go live
+- **Marker export** — converts your session log to Adobe Audition or Audacity marker files
+- **Show analytics** — per-show stats saved after every session with a historical dashboard
+- **Call logging** — Start Call / End Call buttons in the session log. Works with any phone or VoIP app.
+- **MicroSIP auto-setup wizard** — configures MicroSIP to log calls automatically
 
 ---
 
 ## Features
 
-<table>
-<tr>
-<td width="50%">
+**Soundboard**
+- Multi-bank button grid (Jingles, Drops, Music, SFX) with drag & drop assignment
+- Per-button FX chain — reverb, pitch shift, speed, delay, low/high pass (right-click → FX Editor)
+- Pinned row for sounds you need in every segment
+- BOARD volume slider with fade button; Board Gain setting (0-12 dB boost)
+- Lock mode — prevents accidental changes during a live show
+- Export/import banks as JSON
+- Customisable button colors and labels
 
-### Professional Soundboard
-- **508 sound slots** across unlimited banks
-- **Pinned favorites row** — always visible
-- **Drag & drop** audio file assignment
-- **Per-button FX** — pitch, reverb, echo, filters
-- **Custom colors** for visual organization
-- **Touch Play mode** for instant playback
+**Music Queue**
+- Auto-advancing playlist with drag-to-reorder
+- Full transport controls — ⏮ ▶ ⏸ ⏹ ⏭
+- Independent QUEUE volume fader with VU meter and fade button
 
-</td>
-<td width="50%">
+**Tape Recorder**
+- Record from any Windows input device
+- FX buttons — Chipmunk, Deep, Reverb, Echo, Lo-Fi, Reverse
+- Save as WAV or MP3
 
-### Smart Music Queue
-- **Independent volume control** from soundboard
-- **Drag & drop** playlist building
-- **Shuffle, loop, crossfade** options
-- **Now Playing** display with progress
-- **Auto-queue** from folders
+**Mic Panel**
+- Mute/unmute your actual Windows audio device (Voicemeeter compatible)
+- Live VU meter and gain slider
+- Duck button — smooth fade down/up for caller segments
 
-</td>
-</tr>
-<tr>
-<td width="50%">
+**Session Log**
+- Auto-timestamps every sound played, call, stamp, and live event
+- 📞 Start Call / End Call buttons — works with any phone app
+- Custom 📌 stamp notes mid-show
+- ⭐ Gold Moment hotkey
+- Export full log as text
 
-### Tape Recorder
-- **One-click recording** of your show
-- **WAV or MP3** export options
-- **Pause/resume** support
-- **Auto-naming** with timestamps
-- Capture from any audio source
+**Streaming** *(new in v4.1)*
+- Icecast streaming engine with auto-reconnect
+- GO LIVE timer anchored to stream connection, not button press
+- Stream status shown in header
 
-</td>
-<td width="50%">
+**Pre-Show Checklist** *(new in v4.1)*
+- Configurable list of go-live readiness checks
+- Resets between shows
 
-### Live Streaming
-- **Icecast/Shoutcast** compatible
-- **Auto-reconnect** on dropout
-- **SOURCE & PUT** methods supported
-- Stream directly from the app
-- No external software needed
+**Marker Export** *(new in v4.1)*
+- Exports session log as markers for Adobe Audition (.csv) or Audacity (.txt)
+- Show start/end auto-fill from your stream session
+- Merges MicroSIP call CSV data
+- Accessible from the post-show dialog
 
-</td>
-</tr>
-<tr>
-<td width="50%">
+**Show Analytics** *(new in v4.1)*
+- Per-show JSON stats — duration, sounds played, calls, gold moments
+- Historical dashboard
 
-### Session Logging
-- **Automatic timestamps** for every sound
-- **Gold moment** markers (Ctrl+Shift+G)
-- **Call logging** via MicroSIP integration
-- **Export to Audition/Audacity** markers
-- Full session history
-
-</td>
-<td width="50%">
-
-### Customizable Interface
-- **Darkmode Blue** & **Classic Light** themes
-- **Custom color schemes**
-- **Resizable banks** — set your own rows/cols
-- **Quick folders** for fast file access
-- **Website launchers** built-in
-
-</td>
-</tr>
-</table>
+**And more** — Bits Board, Notes tabs, Quick Copy snippets, Quick Folders, Website launcher, Countdown timer, Hotkeys, 4 colour themes, Mini Mode
 
 ---
 
-## Installation
+## Run from Source
 
-### Option 1: Download (Recommended)
+For development, or if you'd rather not use the packaged `.exe`.
 
-1. Go to [**Releases**](https://github.com/ColdKittyIce/BroadcastBackpack/releases)
-2. Download `Broadcast_Backpack_v6.0.1.zip`
-3. Extract anywhere
-4. Run `Broadcast_Backpack.exe`
+Requires **Python 3.10+** on **Windows 10 or 11**.
 
-**That's it!** No installation required.
-
----
-
-### Option 2: Run from Source
-
-```bash
-# Clone the repo
-git clone https://github.com/ColdKittyIce/BroadcastBackpack.git
-cd BroadcastBackpack
-
-# Install dependencies
+```
 pip install -r requirements.txt
-
-# Launch
 python main.py
 ```
 
+Or double-click `Launch_IceCat_Companion.bat`.
+
+**For streaming and FX (optional but recommended):**
+```
+pip install sounddevice lameenc pedalboard
+```
+
+**Building your own .exe:** a PyInstaller spec (`Broadcast_Backpack.spec`) is included:
+```
+pip install pyinstaller
+pyinstaller Broadcast_Backpack.spec --noconfirm
+```
+Output lands in `dist/Broadcast_Backpack/`. Pushing a version tag (e.g. `v6.0.1`) also triggers `.github/workflows/release.yml`, which builds this automatically on a Windows GitHub Actions runner and publishes it as a Release — see that workflow file if you're setting up your own fork.
+
 ---
 
-## Quick Start
+## Quick Setup
 
-1. **Launch** the app
-2. **Drag audio files** onto soundboard buttons to assign them
-3. **Right-click buttons** to customize name, color, volume, and FX
-4. **Drag music** to the bottom queue panel
-5. **Press GO LIVE** when your show starts — the timer begins!
-6. **Press PANIC** to instantly stop all audio
+1. Launch the app
+2. **Settings → Audio** — select your output device and mic input
+3. **Settings → Streaming** — enter your Icecast/Prankcast credentials
+4. Right-click soundboard buttons to assign audio files
+5. Work through the Pre-Show Checklist before going live
+6. Hit **GO LIVE** — the app connects to stream, then starts your timer
+
+Full documentation: **Help menu → Open Help Guide** (also opens as `help.html` in any browser)
 
 ---
 
 ## Hotkeys
 
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+Shift+L` | Toggle GO LIVE |
-| `Ctrl+Shift+P` | **PANIC** — Stop all audio |
-| `Ctrl+Shift+M` | Mute/unmute |
-| `Ctrl+Shift+T` | Add timestamp to log |
-| `Ctrl+Shift+G` | Mark **gold moment** ⭐ |
-| `Ctrl+Shift+Z` | Toggle mini mode |
-| `Ctrl+Z` | Undo last action |
-| `Ctrl+,` | Open settings |
+| Action | Default |
+|---|---|
+| Go Live / End Live | `Ctrl+Shift+L` |
+| Panic (Stop All) | `Ctrl+Shift+P` |
+| Mute Toggle | `Ctrl+Shift+M` |
+| Add Timestamp | `Ctrl+Shift+T` |
+| Gold Moment | `Ctrl+Shift+G` |
+| Toggle Mini Mode | `Ctrl+Shift+Z` |
+| Undo last slot change | `Ctrl+Z` |
+| Open Settings | `Ctrl+,` |
 
-All hotkeys are customizable in Settings → Hotkeys.
-
----
-
-## Audio Controls
-
-| Control | Purpose |
-|---------|---------|
-| **BOARD** slider | Soundboard volume (all buttons) |
-| **QUEUE** slider | Music queue volume |
-| **Board Gain** | +0 to +12 dB boost for quiet sound files |
-| **Per-button volume** | Right-click any button → Volume |
+All hotkeys are customisable in **Settings → Hotkeys**.
 
 ---
 
-## Data Location
+## Compatible With
 
-All your settings and files are stored in:
+Designed to sit alongside your existing broadcast stack:
 
-```
-C:\Users\[You]\BroadcastBackpack\
-├── config.json      # All settings & soundboard assignments
-├── sessions/        # Auto-saved session logs
-├── recordings/      # Tape recorder output
-├── markers/         # Exported audio markers
-└── logs/            # Debug logs
-```
-
----
-
-## Building from Source
-
-See [BUILDING.md](BUILDING.md) for full instructions.
-
-```bash
-pip install pyinstaller
-pyinstaller Broadcast_Backpack.spec --clean
-```
-
-Output: `dist\Broadcast_Backpack\Broadcast_Backpack.exe`
+- [Voicemeeter](https://vb-audio.com/Voicemeeter/) — audio routing
+- [MicroSIP](https://www.microsip.org/) — VoIP calls (auto-setup wizard included)
+- Rocket Broadcaster — streaming
+- Mixxx — DJ software
+- OBS — video/streaming
+- Discord — guests
+- Adobe Audition / Audacity — post-show editing (marker export)
 
 ---
 
-## Contributing
+## Adapting This for Your Own Setup
 
-Contributions welcome! Feel free to:
-- Report bugs via [Issues](https://github.com/ColdKittyIce/BroadcastBackpack/issues)
-- Suggest features
-- Submit pull requests
+This tool is built around a specific stack (Prankcast, Voicemeeter, MicroSIP) but the code is fully open. If your setup is different, the source is clean and well-structured — drop it into an AI assistant and ask it to adapt the routing, SIP client, or stream target to match what you're running. The core broadcast logic is stack-agnostic.
+
+---
+
+## Files & Data
+
+All user data lives in `%USERPROFILE%\BroadcastBackpack\`:
+
+| Folder | Contents |
+|---|---|
+| `config.json` | All settings and soundboard layout |
+| `config_backups\` | Auto-backups on every launch (last 5 kept) |
+| `recordings\` | Tape recorder saves |
+| `sessions\` | Session log auto-saves |
+| `analytics\` | Per-show JSON stats |
+| `markers\` | Exported marker files |
+| `logs\icecat.log` | Error log |
+
+If you're upgrading from an older version, your existing data folder (`IceCatCompanion_v4_1`) is migrated to this location automatically on first launch — nothing to do by hand.
+
+---
+
+## Troubleshooting
+
+**Soundboard not playing** — Settings → Audio → Output Device — select your correct playback device
+
+**Mic mute not working** — Settings → Audio → Mic Input Device — select your microphone
+
+**FX not working** — run `pip install pedalboard`. In the FX Editor make sure the checkbox is ticked.
+
+**Stream shows two recordings on Prankcast** — update to v4.1. Fixed in this version.
+
+**MicroSIP not logging calls** — check `call_hook_debug.log` in the app folder. Make sure neither the Python path nor the hook script path contains spaces.
+
+**Full error details** — `%USERPROFILE%\BroadcastBackpack\logs\icecat.log`
+
+---
+
+## About
+
+The Chill With IceCat airs every Thursday 7–9pm EST on [Prankcast](https://prankcast.com/icecat). 280+ episodes of live prank calls. This tool was built to run the show and got good enough to share.
 
 ---
 
 ## License
 
-[MIT License](LICENSE) — Use it, modify it, share it!
-
----
-
-<p align="center">
-  <strong>Built for broadcasters, by a broadcaster</strong><br>
-  <sub>Created with ❤️ by <a href="https://github.com/ColdKittyIce">ColdKittyIce</a></sub>
-</p>
+MIT — see [LICENSE](LICENSE) for details.

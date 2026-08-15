@@ -1,10 +1,17 @@
 r"""
 call_hook.py — MicroSIP call event forwarder for Broadcast Backpack.
 
-Add to MicroSIP.ini (edit %APPDATA%\MicroSIP\MicroSIP.ini):
+Broadcast Backpack has a MicroSIP auto-setup wizard (Settings) that
+writes MicroSIP.ini for you automatically, using your actual Python
+and call_hook.py paths — that's the recommended way to set this up.
 
-    cmdCallStart="python" "C:\path\to\call_hook.py" start
-    cmdCallEnd="python" "C:\path\to\call_hook.py" end
+The lines below are just an EXAMPLE of what the wizard writes, so you
+can see it by hand if needed. Replace both paths with your own before
+using them — YOUR_USERNAME, YOUR_PYTHON_VERSION, and the actual
+location of this file will all be different on your machine:
+
+    cmdCallStart="C:\Users\YOUR_USERNAME\AppData\Local\Programs\Python\YOUR_PYTHON_VERSION\python.exe" "C:\Path\To\Your\BroadcastBackpack\call_hook.py" start
+    cmdCallEnd="C:\Users\YOUR_USERNAME\AppData\Local\Programs\Python\YOUR_PYTHON_VERSION\python.exe" "C:\Path\To\Your\BroadcastBackpack\call_hook.py" end
 
 MicroSIP passes the Caller ID as the first argument after your command.
 """
