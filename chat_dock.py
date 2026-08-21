@@ -46,13 +46,15 @@ def dependencies_ok() -> bool:
 class ChatDock:
     """Docks a single chat subprocess window into a Tkinter frame."""
 
-    def __init__(self, frame: tk.Widget, window_title: str):
+    def __init__(self, frame: tk.Widget, window_title: str,
+                 on_docked=None):
         self.frame = frame
         self.window_title = window_title
         self._hwnd = None
         self._docked = False
         self._poll_job = None
         self._visible = True
+        self._on_docked = on_docked   # called once, after a successful dock
 
     def start_docking(self, timeout_ms: int = 10000, interval_ms: int = 200):
         """Begin polling for the chat subprocess's window to appear,
@@ -103,6 +105,10 @@ class ChatDock:
             self._docked = True
             self.frame.bind("<Configure>", self._on_resize, add="+")
             self._resync()
+            if self._on_docked:
+                try: self._on_docked()
+                except Exception as e:
+                    log.warning("chat_dock.py:_dock on_docked callback: %s", e)
         except Exception as e:
             log.warning("chat_dock.py:_dock: %s", e)
 

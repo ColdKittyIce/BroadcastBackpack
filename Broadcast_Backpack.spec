@@ -1,65 +1,126 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-Broadcast_Backpack.spec — PyInstaller build spec for Broadcast Backpack.
+PyInstaller spec for Broadcast Backpack.
 
-Build on Windows, from the project root:
+Build (on Windows, in this folder):
     pip install -r requirements.txt
     pip install pyinstaller
-    pyinstaller Broadcast_Backpack.spec --noconfirm
+    pyinstaller Broadcast_Backpack.spec --clean
 
-Output lands in dist/Broadcast_Backpack/ — that whole folder is the
-portable distribution. Zip it up; Broadcast_Backpack.exe is the entry
-point inside it. This is also exactly what the GitHub Actions release
-workflow (.github/workflows/release.yml) runs automatically.
-
-If you add a custom app icon, put it at assets/icon.ico — it'll be
-picked up automatically. Without one, PyInstaller uses its default.
+Output:
+    dist\Broadcast_Backpack\Broadcast_Backpack.exe
 """
 
+import customtkinter
+from PyInstaller.utils.hooks import collect_data_files
 import os
-from PyInstaller.utils.hooks import collect_all
 
 block_cipher = None
 
+# customtkinter ships its own theme json / assets — must be bundled
+ctk_datas = collect_data_files("customtkinter")
+
+# tkinterdnd2 ships tcl/tk binaries for drag-and-drop
+tkdnd_datas = collect_data_files("tkinterdnd2")
+
 datas = [
-    ('help.html', '.'),
-]
-if os.path.exists('assets'):
-    datas.append(('assets', 'assets'))
-binaries = []
-hiddenimports = [
-    'pycaw',
-    'comtypes',
-    'comtypes.stream',
-    'PIL._tkinter_finder',
+    ("help.html", "."),
+    ("call_hook.py", "."),
+    *ctk_datas,
+    *tkdnd_datas,
 ]
 
-# Packages that ship non-Python assets (theme JSON, native binaries,
-# platform-specific backends) that PyInstaller's default analysis
-# sometimes misses. Pulling in everything for these up front is a lot
-# more reliable than debugging missing-file errors one at a time after
-# a "works here, breaks on a clean machine" report.
-for pkg in ('customtkinter', 'tkinterdnd2', 'pywebview', 'pedalboard', 'mido'):
-    d, b, h = collect_all(pkg)
-    datas += d
-    binaries += b
-    hiddenimports += h
+# Optional: bundle the assets folder (logo.png etc.) if it exists locally
+if os.path.isdir("assets"):
+    datas.append(("assets", "assets"))
 
-_icon = 'assets/icon.ico' if os.path.exists('assets/icon.ico') else None
+# Optional: bundle the Voicemeeter setup reference image if present
+if os.path.isfile("IceCats_Voicemeeter_Setup.png"):
+    datas.append(("IceCats_Voicemeeter_Setup.png", "."))
 
 a = Analysis(
-    ['main.py'],
+    ["main.py"],
     pathex=[],
-    binaries=binaries,
+    binaries=[],
     datas=datas,
-    hiddenimports=hiddenimports,
+    hiddenimports=[
+        # -- this project's own modules (imported lazily/locally in main.py etc.) --
+        "config",
+        "audio",
+        "network",
+        "streaming",
+        "analytics",
+        "backup_recorder",
+        "prankcast_chat",
+        "chat_dock",
+        "midi",
+        "bpm",
+        "loudness",
+        "call_hook",
+        "ui_bottom",
+        "ui_decks",
+        "ui_dialogs",
+        "ui_exp_features",
+        "ui_header",
+        "ui_midi_learn",
+        "ui_panels",
+        "ui_right_panel",
+        "ui_soundboard",
+        "ui_toast",
+        "ui_tooltip",
+
+        # -- UI / windowing --
+        "customtkinter",
+        "tkinterdnd2",
+
+        # -- audio engine --
+        "pygame",
+        "pygame.mixer",
+        "pygame.sndarray",
+        "sounddevice",
+        "numpy",
+        "scipy",
+        "scipy.signal",
+        "pedalboard",
+        "pedalboard.io",
+        "pydub",
+        "lameenc",
+        "pyloudnorm",
+
+        # -- images --
+        "PIL",
+        "PIL.Image",
+        "PIL._tkinter_finder",
+
+        # -- MIDI (Akai APC Mini MK2) --
+        "mido",
+        "mido.backends.rtmidi",
+
+        # -- networking / integrations --
+        "requests",
+        "keyboard",
+        "pyperclip",
+        "pycaw",
+        "comtypes",
+
+        # -- docked Prankcast chat (separate process) --
+        "pywebview",
+        "multiprocessing",
+
+        # -- experimental build extras (harmless if unused in v2.0) --
+        "pandas",
+        "pytz",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
-    noarchive=False,
+    excludes=["matplotlib", "tkinter.test"],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
     cipher=block_cipher,
+    noarchive=False,
 )
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
@@ -67,13 +128,18 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='Broadcast_Backpack',
+    name="Broadcast_Backpack",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    console=False,
-    icon=_icon,
+    console=False,          # no console window
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon="assets/icon.ico" if os.path.isfile("assets/icon.ico") else None,
 )
 
 coll = COLLECT(
@@ -84,5 +150,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='Broadcast_Backpack',
+    name="Broadcast_Backpack",
 )

@@ -1978,7 +1978,7 @@ class MenuBarFrame(ctk.CTkFrame):
                     f"help.html not found at:\n{html_path}")
                 return
             win = _ctk.CTkToplevel(self)
-            win.title(f"{APP_NAME} — Help Guide")
+            win.title("IceCat Show Companion — Help Guide")
             win.geometry("1020x720")
             win.configure(fg_color="#ffffff")
             win.lift()
@@ -1986,7 +1986,7 @@ class MenuBarFrame(ctk.CTkFrame):
             tb = _ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
             tb.pack(fill="x")
             _ctk.CTkLabel(tb,
-                text=f"📖  {APP_NAME} — Help Guide",
+                text="📖  IceCat Show Companion — Help Guide",
                 font=_ctk.CTkFont("Segoe UI", 12, "bold"),
                 text_color="#1f2937"
             ).pack(side="left", padx=12, pady=8)

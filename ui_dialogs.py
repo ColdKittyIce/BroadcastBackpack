@@ -17,7 +17,8 @@ from datetime import datetime
 
 from config import (C, VERSION, APP_NAME, SHOW_NAME, PRANKCAST_URL,
                     DATA_DIR, SESSION_DIR, RECORDING_DIR, THEMES,
-                    DEFAULT_FX, lighten, fs)
+                    DEFAULT_FX, get_show_data_dir, PUNCT_KEYSYM_TO_CHAR,
+                    lighten, fs)
 
 try:
     from midi import (MidiManager, MIDI_NOTE_ACTIONS, MIDI_CC_ACTIONS,
@@ -714,11 +715,15 @@ class PostShowDialog(ctk.CTkToplevel):
         show_name = self.cfg.config.get("show_name", "Show").replace(" ", "_")
         folder_name = f"{show_name}_Ep{ep_num}_{date_str}"
         
-        # Ask user where to create the archive
+        # Ask user where to create the archive — defaults to the same
+        # Show Data Folder set in Settings → Streaming (or the normal
+        # app data folder if that's not set), so this respects
+        # wherever the user has actually told the app their show data
+        # lives, rather than a separate hardcoded default.
         from tkinter import filedialog
         base_dir = self.cfg.config.get(
             "archive_folder",
-            str(DATA_DIR / "archives"))
+            str(get_show_data_dir(self.cfg.config) / "archives"))
         
         archive_path = filedialog.askdirectory(
             title="Select Archive Location",
@@ -770,8 +775,7 @@ class PostShowDialog(ctk.CTkToplevel):
         # 4. Copy recent recordings (from today)
         try:
             rec_folder = Path(self.cfg.config.get(
-                "recordings_folder",
-                str(DATA_DIR / "recordings")))
+                "recordings_folder", str(RECORDING_DIR)))
             if rec_folder.exists():
                 today = datetime.now().strftime("%Y%m%d")
                 recordings_dir = archive_folder / "recordings"
@@ -1279,6 +1283,71 @@ class SettingsWindow(ctk.CTkToplevel):
                      width=60,
                      font=ctk.CTkFont("Consolas", 11)).pack(side="left")
 
+        self._lbl(sf, "Show Data Folder", bold=True)
+        show_dir_row = ctk.CTkFrame(sf, fg_color="transparent")
+        show_dir_row.pack(fill="x", pady=3)
+        self._show_data_folder_var = ctk.StringVar(
+            value=self.cfg.config.get("show_data_folder", ""))
+        ctk.CTkEntry(show_dir_row, textvariable=self._show_data_folder_var,
+                     width=320,
+                     placeholder_text="(default — leave blank for the "
+                                     "normal app data folder)",
+                     font=ctk.CTkFont("Segoe UI", 10)).pack(
+                         side="left", padx=(0, 4))
+        ctk.CTkButton(show_dir_row, text="Browse...", width=80, height=28,
+                      fg_color=C["btn"],
+                      command=self._browse_show_data_folder
+                      ).pack(side="left")
+        ctk.CTkLabel(sf,
+            text="📁  Where session logs, marker exports, and backup\n"
+                 "    recordings all save. Leave blank to use the normal\n"
+                 "    app data folder; set this to redirect all of it to\n"
+                 "    wherever your shows actually live (e.g. a specific\n"
+                 "    drive or folder). Takes effect on the next\n"
+                 "    save/recording — nothing already saved gets moved.",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"],
+            justify="left").pack(anchor="w", padx=12, pady=(2, 8))
+
+        self._lbl(sf, "Backup Recording", bold=True)
+        bkup_row = ctk.CTkFrame(sf, fg_color="transparent")
+        bkup_row.pack(fill="x", pady=3)
+        ctk.CTkLabel(bkup_row, text="Record Local Backup:", width=150,
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text"], anchor="w").pack(side="left")
+        self._backup_rec_var = ctk.BooleanVar(
+            value=self.cfg.config.get("backup_recording_enabled", False))
+        ctk.CTkCheckBox(
+            bkup_row, text="", variable=self._backup_rec_var,
+            fg_color=C["green"], hover_color=C["green_dim"],
+            checkmark_color=C["bg"]).pack(side="left", padx=4)
+
+        bkup_chunk_row = ctk.CTkFrame(sf, fg_color="transparent")
+        bkup_chunk_row.pack(fill="x", pady=3)
+        ctk.CTkLabel(bkup_chunk_row, text="Chunk Length (min):", width=150,
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text"], anchor="w").pack(side="left")
+        self._backup_chunk_var = ctk.StringVar(
+            value=str(self.cfg.config.get("backup_recording_chunk_minutes", 90)))
+        ctk.CTkEntry(bkup_chunk_row, textvariable=self._backup_chunk_var,
+                     width=60,
+                     font=ctk.CTkFont("Consolas", 11)).pack(side="left")
+
+        ctk.CTkLabel(sf,
+            text="🎙️  Records the same audio going to the stream, to local\n"
+                 "    MP3 files in rotating chunks — a safety net if the\n"
+                 "    connection drops mid-show. Completely independent of\n"
+                 "    the actual stream connection, so it keeps recording\n"
+                 "    even if the internet goes down entirely. Starts on\n"
+                 "    GO LIVE, stops on End Live (or start/stop it anytime\n"
+                 "    with the Record button under GO LIVE, independent of\n"
+                 "    going live at all). Saves into backup_recordings\\\n"
+                 "    under your Show Data Folder above, and is never\n"
+                 "    auto-deleted — that's on you to manage.",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"],
+            justify="left").pack(anchor="w", padx=12, pady=(2, 6))
+
         ctk.CTkLabel(sf,
             text="🔒  Mount point, username and password are hidden by default.\n"
                  "    Click Show to reveal. Never share your config file.",
@@ -1308,6 +1377,13 @@ class SettingsWindow(ctk.CTkToplevel):
             text_color=C["text_dim"],
             justify="left").pack(anchor="w", padx=12, pady=(4, 4))
 
+    def _browse_show_data_folder(self):
+        path = filedialog.askdirectory(
+            title="Select Show Data Folder",
+            initialdir=self._show_data_folder_var.get() or str(Path.home()))
+        if path:
+            self._show_data_folder_var.set(path)
+
     # ── Show tab ──────────────────────────────────────────────────
 
     def _tab_show(self, p):
@@ -1319,18 +1395,6 @@ class SettingsWindow(ctk.CTkToplevel):
             value=self.cfg.config.get("show_name", ""))
         ctk.CTkEntry(sf, textvariable=self._show_name,
                      width=400).pack(padx=12, anchor="w")
-
-        self._lbl(sf, "Prankcast Username:", bold=True)
-        self._prankcast_username = ctk.StringVar(
-            value=self.cfg.config.get("prankcast_username", ""))
-        ctk.CTkEntry(sf, textvariable=self._prankcast_username,
-                     width=200).pack(padx=12, anchor="w")
-        ctk.CTkLabel(sf,
-                     text="Controls which Prankcast chat the 📺 Chat button\n"
-                          "and the 💬 Chat tab open — prankcast.com/<username>/chat",
-                     font=ctk.CTkFont("Segoe UI", 11),
-                     text_color=C["text_dim"], justify="left"
-                     ).pack(padx=12, anchor="w", pady=(0, 4))
 
         self._lbl(sf, "Current Episode Number:", bold=True)
         self._ep_num = ctk.StringVar(
@@ -1838,6 +1902,101 @@ class SettingsWindow(ctk.CTkToplevel):
                       command=self._add_bank).pack(
                           padx=12, anchor="w", pady=4)
 
+        ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
+            fill="x", padx=12, pady=(12,4))
+        ctk.CTkLabel(sf, text="Backup / Transfer",
+                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                     text_color=C["amber"]).pack(padx=12, anchor="w")
+        ctk.CTkLabel(sf,
+            text="Save your whole soundboard — every bank, button, and\n"
+                 "pinned slot — to a file, or load one someone else sent\n"
+                 "you. Doesn't touch hotkeys, MIDI mappings, or other\n"
+                 "settings — just the soundboard itself.",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"], justify="left"
+            ).pack(padx=12, anchor="w", pady=(2, 6))
+        sb_io_row = ctk.CTkFrame(sf, fg_color="transparent")
+        sb_io_row.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkButton(sb_io_row, text="💾 Export Soundboard...",
+                      width=180, height=28, fg_color=C["btn"],
+                      command=self._export_soundboard
+                      ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(sb_io_row, text="📂 Import Soundboard...",
+                      width=180, height=28, fg_color=C["btn"],
+                      command=self._import_soundboard
+                      ).pack(side="left")
+
+    def _export_soundboard(self):
+        import json as _json
+        data = {
+            "type": "broadcast_backpack_soundboard",
+            "version": 1,
+            "soundboard_groups": self.cfg.config.get("soundboard_groups", []),
+            "soundboard": self.cfg.config.get("soundboard", []),
+            "pinned_slots": self.cfg.config.get("pinned_slots", []),
+            "pinned_count": self.cfg.config.get("pinned_count", 8),
+        }
+        path = filedialog.asksaveasfilename(
+            title="Export Soundboard",
+            defaultextension=".json",
+            filetypes=[("JSON", "*.json"), ("All", "*.*")],
+            initialfile="soundboard_export.json")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                _json.dump(data, f, indent=2)
+            messagebox.showinfo("Exported", f"Soundboard saved to:\n{path}")
+        except Exception as e:
+            messagebox.showerror("Export Failed", str(e))
+
+    def _import_soundboard(self):
+        import json as _json
+        path = filedialog.askopenfilename(
+            title="Import Soundboard",
+            filetypes=[("JSON", "*.json"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = _json.load(f)
+        except Exception as e:
+            messagebox.showerror("Import Failed", str(e))
+            return
+        if data.get("type") != "broadcast_backpack_soundboard":
+            if not messagebox.askyesno(
+                    "Unrecognized File",
+                    "This doesn't look like a soundboard export file — "
+                    "import anyway?"):
+                return
+        if not messagebox.askyesno(
+                "Replace Soundboard?",
+                "This replaces your ENTIRE current soundboard — all "
+                "banks, buttons, and pinned slots. This can't be undone "
+                "from here (though your regular config_backups folder "
+                "will still have your last few auto-saves).\n\n"
+                "Continue?"):
+            return
+        try:
+            self.cfg.config["soundboard_groups"] = data.get(
+                "soundboard_groups", self.cfg.config.get("soundboard_groups", []))
+            self.cfg.config["soundboard"] = data.get(
+                "soundboard", self.cfg.config.get("soundboard", []))
+            self.cfg.config["pinned_slots"] = data.get(
+                "pinned_slots", self.cfg.config.get("pinned_slots", []))
+            if "pinned_count" in data:
+                self.cfg.config["pinned_count"] = data["pinned_count"]
+                self._pinned.set(str(data["pinned_count"]))
+            self._grp_entries = []
+            self._redraw_banks()
+            messagebox.showinfo(
+                "Imported",
+                "Soundboard imported. Click Save & Close to apply — "
+                "the soundboard tab will refresh once you reopen the app "
+                "or switch banks.")
+        except Exception as e:
+            messagebox.showerror("Import Failed", str(e))
+
     def _redraw_banks(self):
         for w in self._bank_frame.winfo_children():
             w.destroy()
@@ -2133,6 +2292,15 @@ class SettingsWindow(ctk.CTkToplevel):
         if key in ("Control_L", "Control_R", "Shift_L", "Shift_R",
                    "Alt_L", "Alt_R", "Meta_L", "Meta_R"):
             return "break"
+
+        # Tkinter reports punctuation keys using their X11 symbolic
+        # names (e.g. "-" is keysym "minus") — translated to the
+        # literal character here via the shared table in config.py
+        # (also used when hotkeys are actually registered in main.py,
+        # so a key typed here is handled identically whether it's
+        # being captured for the first time or read back from an
+        # already-saved config).
+        key = PUNCT_KEYSYM_TO_CHAR.get(key, key)
 
         # Build combo string
         if mods:
@@ -3608,7 +3776,7 @@ class SettingsWindow(ctk.CTkToplevel):
             return
         # ── In-app viewer ──────────────────────────────────────
         win = ctk.CTkToplevel(self)
-        win.title(f"{APP_NAME} — Help Guide")
+        win.title("IceCat Show Companion — Help Guide")
         win.geometry("1020x720")
         win.configure(fg_color="#ffffff")
         win.grab_set()
@@ -3616,7 +3784,7 @@ class SettingsWindow(ctk.CTkToplevel):
         # Toolbar
         tb = ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
         tb.pack(fill="x")
-        ctk.CTkLabel(tb, text=f"📖  {APP_NAME} — Help Guide",
+        ctk.CTkLabel(tb, text="📖  IceCat Show Companion — Help Guide",
                      font=ctk.CTkFont("Segoe UI", 12, "bold"),
                      text_color="#1f2937"
                      ).pack(side="left", padx=12, pady=8)
@@ -3711,6 +3879,16 @@ class SettingsWindow(ctk.CTkToplevel):
                     self._stream_attempts_var.get())
             except ValueError:
                 pass
+        if hasattr(self, "_backup_rec_var"):
+            c["backup_recording_enabled"] = self._backup_rec_var.get()
+        if hasattr(self, "_backup_chunk_var"):
+            try:
+                c["backup_recording_chunk_minutes"] = max(
+                    5, int(self._backup_chunk_var.get()))
+            except ValueError:
+                pass
+        if hasattr(self, "_show_data_folder_var"):
+            c["show_data_folder"] = self._show_data_folder_var.get().strip()
         if hasattr(self, "_stream_mask_var"):
             c["stream_mask_numbers"] = self._stream_mask_var.get()
             # Keep the log panel's button icon and any visible entries
@@ -3732,7 +3910,6 @@ class SettingsWindow(ctk.CTkToplevel):
 
         # Show
         c["show_name"]      = self._show_name.get().strip()
-        c["prankcast_username"] = self._prankcast_username.get().strip() or "icecat"
         try:
             c["episode_number"] = int(self._ep_num.get())
         except ValueError:

@@ -18,7 +18,8 @@ from tkinter import messagebox
 from config import (
     ConfigManager, C, VERSION, APP_NAME,
     LOG_DIR, DATA_DIR, STREAM_HOST, STREAM_PORT,
-    ANALYTICS_DIR, boost_raw_to_db
+    ANALYTICS_DIR, BACKUP_RECORDINGS_DIR, normalize_hotkey_combo,
+    boost_raw_to_db
 )
 from audio   import AudioManager, RecorderManager, MicManager, MicProcessor
 from ui_midi_learn import flash_widget
@@ -107,6 +108,11 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         self.stream    = StreamEngine(self.cfg.config)
         self.stream.set_status_callback(self._on_stream_state)
         self.analytics = AnalyticsManager(ANALYTICS_DIR)
+
+        # ── Backup recording (safety net if the stream connection dies) ──
+        from backup_recorder import BackupRecorder
+        self.backup_recorder = BackupRecorder(self.cfg.config,
+                                              BACKUP_RECORDINGS_DIR)
 
         # ── Prankcast chat (pinned window + docked tab, own processes) ──
         from prankcast_chat import ChatWindowManager, DockedChatWindowManager
@@ -335,6 +341,22 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
 
     # ── Live / broadcast ──────────────────────────────────────────
 
+    def toggle_local_record(self):
+        """The header's Record button, under GO LIVE — records a show
+        locally to a rotating-chunk MP3, completely independent of
+        going live/streaming. Same underlying BackupRecorder the
+        automatic live-show backup uses; this is just a manual, direct
+        way to start/stop it without touching the stream at all."""
+        try:
+            if self.backup_recorder.is_running():
+                self.backup_recorder.stop()
+            else:
+                self.backup_recorder.start()
+            self.header.update_local_record_btn(
+                self.backup_recorder.is_running())
+        except Exception as e:
+            log.warning("main.py:toggle_local_record: %s", e)
+
     def manual_go_live(self):
         if self._live:
             self._end_live()
@@ -381,6 +403,13 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         self.header.set_on_air(True)
         self.right_panel.session_log.log_live_start()
 
+        if self.cfg.config.get("backup_recording_enabled", False):
+            try:
+                self.backup_recorder.start()
+                self.header.update_local_record_btn(True)
+            except Exception as e:
+                log.warning("main.py:_begin_live backup_recorder: %s", e)
+
         # Analytics
         self.analytics.start_show(self._live_wall)
 
@@ -415,6 +444,11 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
 
         # Stop stream
         threading.Thread(target=self.stream.stop, daemon=True).start()
+
+        if self.backup_recorder.is_running():
+            threading.Thread(target=self.backup_recorder.stop,
+                             daemon=True).start()
+            self.header.update_local_record_btn(False)
 
         # Analytics
         self.analytics.end_show(elapsed_s)
@@ -664,7 +698,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             lap_num = len(self._sw_laps) + 1
             self._sw_laps.append(elapsed)
             # Log to session log
-            self.right_panel.session_log.log(f"📌 Lap {lap_num}: {lap_str}")
+            self.right_panel.session_log.log_event(f"📌 Lap {lap_num}: {lap_str}")
 
     def _tick_stopwatch(self):
         if self._sw_running:
@@ -797,7 +831,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             bindings[f"pinned_{i}"] = lambda idx=i-1: self._hotkey_pinned(idx)
 
         for key, fn in bindings.items():
-            combo = hk.get(key, "")
+            combo = normalize_hotkey_combo(hk.get(key, ""))
             if combo:
                 try:
                     kb.add_hotkey(combo, fn, suppress=False)
@@ -808,7 +842,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         # like "ctrl+f3". on_press_key/on_release_key only accept a
         # single key name, not modifier combos, so use add_hotkey with
         # trigger_on_release for both halves instead.
-        ptt_combo = hk.get("ptt_duck", "")
+        ptt_combo = normalize_hotkey_combo(hk.get("ptt_duck", ""))
         if ptt_combo:
             try:
                 kb.add_hotkey(

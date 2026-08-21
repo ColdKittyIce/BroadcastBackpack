@@ -9,7 +9,7 @@ from pathlib import Path
 from datetime import datetime
 
 # ── Version ──────────────────────────────────────────────────────
-VERSION       = "6.0.1"
+VERSION       = "6.2.0"
 APP_NAME      = "Broadcast Backpack"
 SHOW_NAME     = "The Chill With IceCat"
 PRANKCAST_URL = "https://prankcast.com/icecat"
@@ -42,6 +42,55 @@ AUTOSAVE_DIR  = DATA_DIR / "autosave"
 LOG_DIR       = DATA_DIR / "logs"
 ANALYTICS_DIR = DATA_DIR / "analytics"
 MARKERS_DIR   = DATA_DIR / "markers"
+BACKUP_RECORDINGS_DIR = DATA_DIR / "backup_recordings"
+
+
+# Tkinter reports punctuation keys using their X11 symbolic names (e.g.
+# the "-" key is keysym "minus"), but the `keyboard` library doesn't
+# reliably recognize all of these names — "minus" specifically fails
+# with an internal unicode mismatch inside that library itself ("Key
+# name '−' is not mapped to any known key" — that's a mathematical
+# minus sign, U+2212, not the actual hyphen the key produces).
+# Translating to the literal character sidesteps that whole class of
+# name mismatch, not just this one key. Shared between the hotkey
+# capture UI (ui_dialogs.py) and hotkey registration (main.py) so a
+# key typed here is handled identically whether it's being captured
+# for the first time or read back from an already-saved config.
+PUNCT_KEYSYM_TO_CHAR = {
+    "minus": "-", "equal": "=", "plus": "+",
+    "bracketleft": "[", "bracketright": "]",
+    "grave": "`", "quoteright": "'", "apostrophe": "'",
+    "comma": ",", "period": ".", "slash": "/",
+    "backslash": "\\", "semicolon": ";",
+}
+
+
+def normalize_hotkey_combo(combo: str) -> str:
+    """Translate the actual key portion of a "Ctrl+Shift+minus"-style
+    combo string (only the last segment — never the modifier names)
+    through PUNCT_KEYSYM_TO_CHAR. Safe to call on any combo, including
+    ones that don't need translation."""
+    if not combo:
+        return combo
+    parts = combo.split("+")
+    parts[-1] = PUNCT_KEYSYM_TO_CHAR.get(parts[-1], parts[-1])
+    return "+".join(parts)
+
+
+def get_show_data_dir(cfg_config: dict) -> Path:
+    """Where session logs, markers, and backup recordings actually
+    save. Defaults to the normal app data folder, but if the user has
+    set a custom "show_data_folder" in Settings (e.g. a specific
+    drive/folder where their show data lives), everything that would
+    otherwise go under DATA_DIR uses that instead. Callers append
+    their own subfolder (e.g. get_show_data_dir(cfg) / "sessions")."""
+    custom = (cfg_config or {}).get("show_data_folder", "")
+    if custom:
+        try:
+            return Path(custom)
+        except Exception:
+            pass
+    return DATA_DIR
 QUEUE_STATE_FILE = DATA_DIR / "queue_state.json"
 
 # ── Colour themes ─────────────────────────────────────────────────
@@ -237,6 +286,12 @@ DEFAULT_CONFIG = {
     "title_template":       "The Chill Episode {n} — {date}",
     "prankcast_url":        PRANKCAST_URL,
     "prankcast_username":   "icecat",
+    "segue_enabled":        False,
+    "segue_threshold_db":   -30.0,
+    "segue_window_pct":     5.0,
+    "backup_recording_enabled":       False,
+    "backup_recording_chunk_minutes": 90,
+    "show_data_folder":               "",
 
     # Audio
     "audio_output_device":  "Default (System)",
@@ -415,7 +470,8 @@ class ConfigManager:
 
     def __init__(self):
         for d in [DATA_DIR, SESSION_DIR, RECORDING_DIR,
-                  AUTOSAVE_DIR, LOG_DIR, ANALYTICS_DIR, MARKERS_DIR]:
+                  AUTOSAVE_DIR, LOG_DIR, ANALYTICS_DIR, MARKERS_DIR,
+                  BACKUP_RECORDINGS_DIR]:
             d.mkdir(parents=True, exist_ok=True)
         self.config = self._load()
 

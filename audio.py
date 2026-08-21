@@ -5,6 +5,7 @@ RecorderManager: sounddevice loopback capture, WAV/MP3 export
 """
 
 import os, threading, time, wave, logging, gc
+from math import gcd
 import numpy as np
 import pygame
 from pathlib import Path
@@ -22,6 +23,17 @@ try:
     HAS_PEDALBOARD = True
 except ImportError:
     HAS_PEDALBOARD = False
+
+try:
+    from scipy.signal import resample_poly
+    HAS_SCIPY_RESAMPLE = True
+except ImportError:
+    HAS_SCIPY_RESAMPLE = False
+
+log.warning("audio.py: resample backend = %s",
+           "scipy.signal.resample_poly (fast)" if HAS_SCIPY_RESAMPLE
+           else "np.interp fallback (SLOW — scipy not importable, "
+                "check it's actually installed)")
 
 try:
     import sounddevice as sd
@@ -338,6 +350,11 @@ class AudioManager:
                         audio = resampled
             processed = np.clip(board(audio, sr), -1.0, 1.0)
 
+            # Same missing-conversion issue as _decode_sound_direct —
+            # pedalboard processes at the file's own rate and doesn't
+            # resample to what pygame.mixer is actually initialized at.
+            processed = self._resample_to_mixer_rate(processed, sr)
+
             arr = (processed.T * 32767).astype(np.int16)
             if arr.ndim == 1:
                 arr = np.column_stack([arr, arr])
@@ -372,6 +389,32 @@ class AudioManager:
             log.warning("audio.py:_loudness_gain: %s", e)
             return 1.0
 
+    def _resample_to_mixer_rate(self, audio: np.ndarray, sr: int) -> np.ndarray:
+        """Convert `audio` (shape [channels, samples]) from `sr` to the
+        mixer's fixed 44100 Hz, preserving pitch and duration.
+
+        Uses scipy's resample_poly — proper polyphase FIR-filter-based
+        rate conversion, and meaningfully faster than naive per-sample
+        linear interpolation at the sample counts involved in a full
+        track (millions of samples for a multi-minute song). scipy is
+        already a hard dependency of this app; the linear-interpolation
+        fallback only exists as a last-resort safety net."""
+        MIXER_RATE = 44100
+        if sr == MIXER_RATE:
+            return audio
+        if HAS_SCIPY_RESAMPLE:
+            g = gcd(int(MIXER_RATE), int(sr))
+            up, down = MIXER_RATE // g, sr // g
+            return resample_poly(audio, up, down, axis=1)
+        nch, nf = audio.shape
+        new_len = max(1, int(nf * MIXER_RATE / sr))
+        resampled = np.zeros((nch, new_len), dtype=audio.dtype)
+        old_idx = np.arange(nf)
+        new_idx = np.linspace(0, nf - 1, new_len)
+        for ch in range(nch):
+            resampled[ch] = np.interp(new_idx, old_idx, audio[ch])
+        return resampled
+
     def _decode_sound_direct(self, path: str):
         """Decode an audio file WITHOUT going through SDL_mixer's own
         file loader (pygame.mixer.Sound(path)) — that internal decoder
@@ -393,6 +436,19 @@ class AudioManager:
                 audio = np.stack([audio, audio])
             elif audio.shape[0] == 1:
                 audio = np.vstack([audio, audio])
+
+            # pygame.mixer is hard-initialized at 44100 Hz (see
+            # AudioManager.__init__ below). pygame.sndarray.make_sound()
+            # plays a raw array back at whatever rate the mixer was set
+            # to — it has no idea what rate the source file actually
+            # was, unlike pygame.mixer.Sound(path) (which we're
+            # deliberately NOT using here, per the note above) where
+            # SDL_mixer handles that conversion internally. Any file
+            # that isn't natively 44100 Hz — 48kHz being extremely
+            # common — would otherwise play back at the wrong speed and
+            # pitch on every single load, not just when seeking.
+            audio = self._resample_to_mixer_rate(audio, sr)
+
             arr = (np.clip(audio, -1.0, 1.0).T * 32767).astype(np.int16)
             if arr.ndim == 1:
                 arr = np.column_stack([arr, arr])
@@ -448,16 +504,20 @@ class AudioManager:
         except Exception as e:
             log.warning("audio.py:prepare: %s", e)
         
-        # Free old sound object to prevent memory buildup
+        # Free old sound object to prevent memory buildup. Uses pop()
+        # with a default instead of an `in` check + separate del — this
+        # method can be called concurrently for the same channel (rapid
+        # back-to-back loads, e.g. from Auto DJ or Auto-Segue), and a
+        # check-then-delete on a shared dict is a real race condition —
+        # it's what was producing repeated "KeyError: <channel>"
+        # warnings (visible as "audio.py:prepare: 4095", Deck B's
+        # channel number, in the log).
         if idx in self.sounds:
             try:
                 pygame.mixer.Channel(idx).stop()
             except Exception as e:
                 log.warning("audio.py:prepare: %s", e)
-            try:
-                del self.sounds[idx]
-            except Exception as e:
-                log.warning("audio.py:prepare: %s", e)
+        self.sounds.pop(idx, None)
 
         # Reuse a prefetched (already-decoded) Sound if one's ready and
         # no FX are needed — skips the expensive decode step entirely.

@@ -1,86 +1,97 @@
-# Building Broadcast Backpack
+# Building Broadcast Backpack (Windows .exe)
 
-## Prerequisites
+PyInstaller only builds for the OS it runs on, so the `.exe` has to be built
+**on a Windows machine** — it can't be cross-compiled from Mac/Linux.
 
-- Windows 10/11
-- Python 3.10 or newer
-- pip (Python package manager)
+## 1. One-time setup
 
-## Setup Build Environment
-
-1. **Install Python dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   pip install pyinstaller
-   ```
-
-2. **Verify installation:**
-   ```bash
-   python main.py
-   ```
-   The app should launch. Close it before building.
-
-## Building the Executable
-
-### Option 1: One-folder distribution (recommended)
-
-This creates a folder with the exe and all dependencies:
-
-```bash
-pyinstaller Broadcast_Backpack.spec
+```bat
+cd C:\path\to\BroadcastBackpack
+pip install -r requirements.txt
+pip install pyinstaller
 ```
 
-The output will be in `dist/Broadcast_Backpack/`. The main executable is `Broadcast_Backpack.exe`.
+## 2. Build
 
-### Option 2: Single-file executable
-
-If you want a single .exe file (larger, slower startup):
-
-```bash
-pyinstaller --onefile --noconsole --name Broadcast_Backpack main.py
+```bat
+pyinstaller Broadcast_Backpack.spec --clean --noconfirm
 ```
 
-## Distribution
+This produces:
 
-### Folder Distribution
-Zip the entire `dist/Broadcast_Backpack/` folder. Users extract and run `Broadcast_Backpack.exe`.
+```
+dist\Broadcast_Backpack\
+    Broadcast_Backpack.exe   <- run this
+    help.html
+    IceCats_Voicemeeter_Setup.png
+    (all bundled runtime files)
+```
 
-### Creating an Installer
-For a professional installer, use [Inno Setup](https://jrsoftware.org/isinfo.php) or [NSIS](https://nsis.sourceforge.io/).
+## 3. Test it
+
+```bat
+cd dist\Broadcast_Backpack
+Broadcast_Backpack.exe
+```
+
+Check `%USERPROFILE%\BroadcastBackpack\logs\` if it crashes on startup — the
+log there will show the real traceback even with `console=False`.
+
+## 4. Package for release
+
+```bat
+cd dist
+powershell Compress-Archive -Path Broadcast_Backpack -DestinationPath Broadcast_Backpack_v6.2.0.zip
+```
+
+Rename `v6.2.0` to whatever `VERSION` is currently set to in `config.py`.
+
+## 5. Publish to GitHub
+
+Using GitHub Desktop:
+1. Commit the updated source files (`.py`, `.spec`, `requirements.txt`, docs)
+   to `main` — **do not** commit `dist/`, `build/`, or the zip (see `.gitignore`).
+2. Push.
+3. On github.com → your repo → **Releases** → **Draft a new release**.
+4. Tag it (e.g. `v6.2.0`), title it, attach `Broadcast_Backpack_v6.2.0.zip`
+   as a release asset, and publish.
+
+The README's "Download" link (`../../releases/latest`) will automatically
+point at whatever you just published — no README edit needed unless the
+version number is mentioned elsewhere in the text.
+
+## New modules bundled in this build
+
+Since the last packaged release, these were added to the app and are now
+covered by the spec's `hiddenimports` / `datas`:
+
+| Module | Purpose |
+|---|---|
+| `midi.py` | Akai APC Mini MK2 integration (mido) |
+| `bpm.py` | Deck BPM/waveform analysis (pedalboard) |
+| `loudness.py` | LUFS loudness metering (pyloudnorm) |
+| `backup_recorder.py` | Rotating MP3 backup recorder (sounddevice + lameenc) |
+| `chat_dock.py` | Win32 window docking for the Prankcast chat panel |
+| `prankcast_chat.py` | Pywebview-based Prankcast chat window/dock |
+| `ui_tooltip.py` | Shared tooltip widget used across all UI files |
+| `ui_toast.py` | Toast notification popups |
+| `ui_midi_learn.py` | MIDI-learn / button configuration dialog |
+
+If you add another new top-level `.py` module in the future, add its name to
+the `hiddenimports` list in `Broadcast_Backpack.spec` — PyInstaller's static
+analysis misses modules that are only ever imported inside a function (which
+most of these are, for optional-dependency safety).
 
 ## Troubleshooting
 
-### Missing modules
-If you get import errors, add them to `hiddenimports` in the .spec file.
-
-### Missing assets
-CustomTkinter themes are automatically collected. If you see theme errors, verify:
-```python
-ctk_datas = collect_data_files("customtkinter", includes=["**/*"])
-```
-
-### Antivirus false positives
-PyInstaller executables sometimes trigger antivirus. Solutions:
-- Sign the executable with a code signing certificate
-- Submit to antivirus vendors for whitelisting
-- Distribute as source with a launcher script
-
-## File Structure After Build
-
-```
-dist/
-└── Broadcast_Backpack/
-    ├── Broadcast_Backpack.exe    # Main executable
-    ├── help.html                  # Help documentation
-    ├── call_hook.py               # MicroSIP integration script
-    └── [runtime files]            # Python runtime & dependencies
-```
-
-## Adding an Icon
-
-1. Create or obtain a .ico file (256x256 recommended)
-2. Edit `Broadcast_Backpack.spec`:
-   ```python
-   icon="path/to/your/icon.ico"
-   ```
-3. Rebuild with PyInstaller
+- **`ModuleNotFoundError` at runtime for something like `pedalboard` /
+  `pyloudnorm` / `mido` / `pywebview`**: it's an optional dependency imported
+  lazily inside a `try/except`. Add it to `hiddenimports` in the spec and
+  rebuild with `--clean`.
+- **Missing `customtkinter` theme JSON / blank UI**: make sure
+  `collect_data_files("customtkinter")` in the spec ran — it needs
+  `customtkinter` importable in the same Python environment you run
+  PyInstaller from.
+- **Antivirus flags the exe / SmartScreen warning**: normal for unsigned
+  PyInstaller executables. Code-signing is a separate (paid cert) step, not
+  something PyInstaller adds automatically.

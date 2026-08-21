@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox
 from datetime import datetime
 from pathlib import Path
 
-from config import C, SESSION_DIR, DATA_DIR, APP_NAME, lighten
+from config import C, SESSION_DIR, get_show_data_dir, lighten
 from ui_toast import notify as _notify
 from ui_midi_learn import attach_midi_learn
 from ui_tooltip import add_tooltip
@@ -1147,12 +1147,18 @@ class SessionLogSection(ctk.CTkFrame):
 
     def _export(self):
         from tkinter import filedialog
-        ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_dir = get_show_data_dir(self.cfg.config) / "sessions"
+        try:
+            session_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            log.warning("ui_right_panel.py:_export session_dir mkdir: %s", e)
         path = filedialog.asksaveasfilename(
             title="Export Session Log",
             initialfile=f"session_{ts}.txt",
             defaultextension=".txt",
-            filetypes=[("Text","*.txt")])
+            filetypes=[("Text","*.txt")],
+            initialdir=str(session_dir))
         if path:
             try:
                 with open(path, "w", encoding="utf-8") as f:
@@ -1237,9 +1243,10 @@ class SessionLogSection(ctk.CTkFrame):
 
     def _autosave(self):
         try:
-            SESSION_DIR.mkdir(parents=True, exist_ok=True)
+            session_dir = get_show_data_dir(self.cfg.config) / "sessions"
+            session_dir.mkdir(parents=True, exist_ok=True)
             ts   = datetime.now().strftime("%Y%m%d")
-            path = SESSION_DIR / f"session_{ts}.txt"
+            path = session_dir / f"session_{ts}.txt"
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self._build_summary())
         except Exception as e:
@@ -1274,7 +1281,7 @@ class BitsBoardSection(ctk.CTkFrame):
         self._bits_path = (
             Path(self.cfg.config.get(
                 "session_folder",
-                str(DATA_DIR / "sessions")))
+                str(get_show_data_dir(self.cfg.config) / "sessions")))
             .parent / "bits.txt"
         )
         _section_hdr(self, "📌", "Bits Board")
@@ -1492,7 +1499,7 @@ class BitsBoardSection(ctk.CTkFrame):
         """Write all premises to bits.txt for safe keeping."""
         try:
             self._bits_path.parent.mkdir(parents=True, exist_ok=True)
-            lines = [f"{APP_NAME} — Bits Board",
+            lines = ["IceCat Show Companion — Bits Board",
                      f"Last updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                      "=" * 50, ""]
             for bit in self._bits():
@@ -2686,12 +2693,32 @@ class ChatTabSection(ctk.CTkFrame):
         except Exception as e:
             log.warning("ui_right_panel.py:ChatTabSection.activate: %s", e)
             return
-        self._dock = chat_dock.ChatDock(self._host, DOCK_WINDOW_TITLE)
+        self._dock = chat_dock.ChatDock(self._host, DOCK_WINDOW_TITLE,
+                                        on_docked=self._hide_loading_label)
         self._dock.start_docking()
-        # The docked window draws on top of the loading label once
-        # grafted in; just hide the label after a reasonable delay
-        # rather than trying to detect the exact dock moment.
-        self.after(3000, self._hide_loading_label)
+        # Fallback only — if docking hasn't actually succeeded by the
+        # time ChatDock's own poll gives up (10s default), let the
+        # person know instead of leaving a "Loading chat…" label that
+        # quietly lied. Previously this fired blindly after a fixed 3s
+        # regardless of whether docking had actually finished — if the
+        # subprocess took longer than that to start (a cold pywebview
+        # launch easily can), the label vanished before anything was
+        # grafted in, leaving a blank panel that only "fixed itself"
+        # once switching tabs forced a redraw of the dock that had
+        # actually succeeded moments later in the background.
+        self.after(11000, self._loading_timeout_check)
+
+    def _loading_timeout_check(self):
+        if self._dock is not None and getattr(self._dock, "_docked", False):
+            return  # already succeeded — on_docked already handled it
+        try:
+            if self._loading_lbl is not None and self._loading_lbl.winfo_exists():
+                self._loading_lbl.configure(
+                    text="Still loading… this is taking longer than "
+                         "expected.\nTry switching tabs and back, or "
+                         "reopening the app.")
+        except Exception:
+            pass
 
     def _hide_loading_label(self):
         try:

@@ -116,6 +116,19 @@ class SharedPlaylist:
         # New index is last position
         return len(self._tracks) - 1
 
+    def move_to_bottom(self, idx: int):
+        """Move track at idx to the end of the list WITHOUT marking it
+        played — used the moment a track is loaded onto a deck (not
+        when it finishes), so Auto DJ's next-unplayed scan can't pick
+        a track that's already actively loaded on the other deck.
+        Returns the track's new index."""
+        if idx < 0 or idx >= len(self._tracks):
+            return idx
+        item = self._tracks.pop(idx)
+        self._tracks.append(item)
+        self._notify()
+        return len(self._tracks) - 1
+
     def move_to_top(self, idx: int):
         """Move track at idx to position 0 and clear its played flag."""
         if idx <= 0 or idx >= len(self._tracks):
@@ -158,6 +171,7 @@ class SharedPlaylistPanel(ctk.CTkFrame):
         self._udrag        = {"idx": None}
         self._select_job   = None
         self._pending_select_idx = None
+        self._last_dblclick_deck = None   # "A"/"B" — for alternation
         self._build()
         self.pl.subscribe(self._refresh)
         # Root-level drag handlers — guarded so they only act during an
@@ -328,20 +342,22 @@ class SharedPlaylistPanel(ctk.CTkFrame):
     def _smart_load(self, idx: int):
         """
         Double-click routing:
-        - Both playing OR both loaded (neither playing): move to top of queue
-        - Exactly one playing: load to the other deck
-        - Neither playing: load to whichever deck is empty (prefer A if both)
+        - Both decks actively playing → don't disturb either; just
+          move the track to the top of the queue.
+        - Exactly one deck playing → load onto the other.
+        - Neither playing, one deck empty → load onto the empty one.
+        - Neither playing, both already have a track loaded → alternate
+          with whichever deck was replaced last time, so repeated
+          double-clicks bounce A, B, A, B... instead of always landing
+          on A.
         """
         self._cancel_pending_select()
 
-        a_empty   = (self.deck_a._cur_idx < 0)
-        b_empty   = (self.deck_b._cur_idx < 0)
         a_playing = self.deck_a._playing
         b_playing = self.deck_b._playing
 
-        # Both playing OR both loaded-but-idle → move to top, don't disturb decks
-        if (a_playing and b_playing) or \
-           (not a_empty and not b_empty and not a_playing and not b_playing):
+        # Both playing → don't disturb either deck, just reorder.
+        if a_playing and b_playing:
             if idx == 0:
                 return
             # Adjust deck cursors for the move
@@ -361,16 +377,31 @@ class SharedPlaylistPanel(ctk.CTkFrame):
         # Exactly one deck playing — load to the other
         if a_playing:
             self.deck_b._load_track(idx)
+            self._last_dblclick_deck = "B"
             return
         if b_playing:
             self.deck_a._load_track(idx)
+            self._last_dblclick_deck = "A"
             return
 
-        # Neither playing — load to whichever deck is empty (prefer A)
-        if a_empty:
+        # Neither playing — prefer an empty deck; if both already have
+        # something loaded, alternate from whichever was replaced last.
+        a_empty = (self.deck_a._cur_idx < 0)
+        b_empty = (self.deck_b._cur_idx < 0)
+        if a_empty and not b_empty:
+            target = "A"
+        elif b_empty and not a_empty:
+            target = "B"
+        elif a_empty and b_empty:
+            target = "A"
+        else:
+            target = "A" if self._last_dblclick_deck != "A" else "B"
+
+        if target == "A":
             self.deck_a._load_track(idx)
         else:
             self.deck_b._load_track(idx)
+        self._last_dblclick_deck = target
 
     def _select(self, idx: int):
         """Highlight a row without loading it."""
@@ -849,12 +880,16 @@ def _compute_waveform_peaks(path: str, n_points: int = 300):
     if path in _waveform_cache:
         return _waveform_cache[path]
     if not HAS_PEDALBOARD:
+        log.warning("_compute_waveform_peaks: HAS_PEDALBOARD is False, "
+                   "can't compute waveform for %r", path)
         return None
     try:
         with AudioFile(path) as f:
             audio = f.read(f.frames)
         mono = audio.mean(axis=0) if audio.ndim == 2 else audio
         if mono.size == 0:
+            log.warning("_compute_waveform_peaks: %r decoded to 0 samples",
+                       path)
             return None
         chunk = max(1, len(mono) // n_points)
         n = len(mono) // chunk
@@ -1028,6 +1063,16 @@ class DeckWidget(ctk.CTkFrame):
         self._xfader_vol = 1.0
         self._fader_vol  = 1.0
 
+        # Segue detection — cached mono int16 samples of the currently
+        # loaded track, checked near the end of playback against a
+        # level threshold (see _check_segue). Reset on every new load.
+        self._level_samples = None
+        self._segue_fired   = False
+        self._on_segue      = None   # set by MixerView
+
+        self.sibling = None   # set by MixerView once both decks exist
+        self._seek_settle_until = 0.0   # see _check_segue
+
         self._build()
         self._poll()
 
@@ -1172,10 +1217,31 @@ class DeckWidget(ctk.CTkFrame):
         def _worker(p=path, g=gen):
             peaks = _compute_waveform_peaks(p)
             if peaks is None:
+                log.warning("Deck %s: waveform computation returned None "
+                           "for %r — see warning above for why",
+                           self.label, p)
                 return
             def _apply():
-                if self._load_gen == g:  # still the current track
+                # Path-based check, not generation-based. The gen
+                # counter exists to stop stale AUDIO from playing —
+                # genuinely dangerous, would play the wrong file — but
+                # for the waveform, which is purely visual, that check
+                # was too strict: it was discarding correctly-computed
+                # data any time a second load touched this deck before
+                # the (comparatively slow, since it reads the whole
+                # file) waveform computation finished, even when the
+                # loaded track hadn't actually changed. If the path
+                # this data is for still matches what's currently on
+                # the deck, it's still correct — show it.
+                still_current = (
+                    0 <= self._cur_idx < len(self.pl) and
+                    self.pl[self._cur_idx].get("path") == p)
+                if still_current:
                     self._waveform.set_data(peaks)
+                else:
+                    log.warning(
+                        "Deck %s: waveform for %r dropped — deck is now "
+                        "on a different track", self.label, p)
             try:
                 self.after(0, _apply)
             except Exception:
@@ -1204,7 +1270,16 @@ class DeckWidget(ctk.CTkFrame):
         self._update_play_btn()
         if hasattr(self, "_waveform"):
             self._waveform.clear()
-        self._notify_change()
+        # skip_autodj=True — this is a deliberate manual clear ("I don't
+        # want anything on this deck"). Without this, the notify below
+        # still refreshes the playlist panel's UI (unhighlighting this
+        # deck's row) as normal, but a plain _notify_change() would ALSO
+        # trigger Auto DJ's own "keep this deck pre-cued" logic, which
+        # immediately reloads a new track — undoing the clear the moment
+        # it happens. That was the actual bug: clicking ✕ looked like it
+        # did nothing because Auto DJ silently refilled the deck right
+        # after.
+        self._notify_change(skip_autodj=True)
 
     # ─── Seek ────────────────────────────────────────────────────
 
@@ -1242,6 +1317,15 @@ class DeckWidget(ctk.CTkFrame):
 
         # Position is now `target_sec` regardless of state
         self._play_start = time.monotonic() - target_sec
+        # Give Auto-Segue a moment to settle before it's allowed to
+        # trigger again. Without this, seeking near the end of a track
+        # instantly satisfies both its conditions — elapsed/duration
+        # jumps straight into the "last N%" window, and track endings
+        # are very often quiet or faded, so the level check passes too
+        # — meaning a seek near the end could fire a crossfade within
+        # the very next poll tick, which reads as "seeking near the
+        # end just plays a different track."
+        self._seek_settle_until = time.monotonic() + 2.0
         # If we end in a paused state, freeze the new position so the
         # seek bar doesn't drift forward.
         if self._paused:
@@ -1278,7 +1362,21 @@ class DeckWidget(ctk.CTkFrame):
                 return False
             data = data[:, skip:]
 
-            arr = (data.T * 32767).astype(np.int16)
+            # pygame.mixer is hard-initialized at 44100 Hz (audio.py) and
+            # pygame.sndarray.make_sound() plays raw arrays back at
+            # whatever rate the mixer was set to — it does NOT know or
+            # care what rate the source file actually was. Without this,
+            # any file that isn't natively 44100 Hz (48kHz is extremely
+            # common) plays back at the wrong speed and pitch the moment
+            # you seek. Loading via audio.prepare() elsewhere doesn't hit
+            # this — SDL_mixer handles rate conversion internally when
+            # loading a file directly; it's only an issue for this
+            # manual raw-array reconstruction path used for seeking.
+            # Shares AudioManager's resampler (scipy polyphase — much
+            # faster than a hand-rolled linear interpolation loop).
+            data = self.audio._resample_to_mixer_rate(data, sr)
+
+            arr = (np.clip(data.T, -1.0, 1.0) * 32767).astype(np.int16)
             if arr.ndim == 1:
                 arr = np.column_stack([arr, arr])
 
@@ -1291,6 +1389,62 @@ class DeckWidget(ctk.CTkFrame):
             return self.audio.prepare(self.ch, path, {})
 
     # ─── Transport ───────────────────────────────────────────────
+
+    def _start_if_cued(self, _retries: int = 5):
+        """Start playback of whatever's already loaded onto this deck's
+        channel — WITHOUT re-decoding. Used by Auto-Segue when handing
+        off to the idle deck, since Auto DJ has almost always already
+        pre-cued it via an async load. Calling the full _load_track
+        reload path here would decode the same file a second time,
+        synchronously, on the main thread — redundant, and a real risk
+        of contending with an in-flight background decode for the
+        OTHER deck's next track at the same moment (a plausible cause
+        of multi-second UI freezes when Auto DJ and Auto-Segue are
+        both active and firing close together)."""
+        if self._playing:
+            return
+        if self._paused:
+            self._play_pause()   # cheap resume, no decode
+            return
+        if self._loading:
+            # Async pre-cue is still in flight — it'll finish very
+            # shortly (that's the whole point of doing it ahead of
+            # time). Don't force a redundant sync reload; just check
+            # back in briefly rather than giving up immediately.
+            if _retries > 0:
+                self.after(150, lambda: self._start_if_cued(_retries - 1))
+            return
+        if 0 <= self._cur_idx < len(self.pl) and self.ch in self.audio.sounds:
+            # Already decoded and sitting in memory — just start it.
+            item = self.pl[self._cur_idx]
+            self.audio.play(self.ch)
+            self._playing    = True
+            self._paused     = False
+            self._play_start = time.monotonic()
+            try:
+                self.audio.notify_play(
+                    self.ch, item["label"], f"Deck {self.label}",
+                    item["path"], self._cur_dur)
+            except Exception: pass
+            if self.session_log:
+                try:
+                    self.session_log.log_sound(
+                        item["label"], item["path"], self._cur_dur,
+                        from_queue=True)
+                except Exception as e:
+                    log.warning(
+                        "DeckWidget._start_if_cued session_log: %s", e)
+            self._update_play_btn()
+            self._notify_change()
+        else:
+            # Nothing decoded yet (Auto DJ off, or genuinely empty) —
+            # only now fall back to a full reload. Goes straight to
+            # _load_track rather than back through _play_pause() —
+            # _play_pause()'s own fallback calls _start_if_cued(), and
+            # routing back through it here would recurse forever for a
+            # deck that's never had anything loaded onto it at all.
+            if 0 <= self._cur_idx < len(self.pl):
+                self._load_track(self._cur_idx, autoplay=True)
 
     def _play_pause(self):
         ch = pygame.mixer.Channel(self.ch)
@@ -1315,11 +1469,18 @@ class DeckWidget(ctk.CTkFrame):
             try: self.audio.notify_pause(self.ch)
             except Exception: pass
             return
-        # Start playing whatever is cued (or first track)
+        # Start playing whatever is cued (or first track). Routes
+        # through _start_if_cued() rather than a direct _load_track
+        # reload — if this track was already decoded (e.g. Auto DJ
+        # pre-cued it while it sat here paused/stopped), a fresh
+        # reload here would be a redundant decode happening exactly
+        # when you press Play, which is exactly the kind of moment a
+        # multi-hundred-millisecond stall is most noticeable.
         if self._cur_idx < 0 and len(self.pl) > 0:
             self._cur_idx = 0
         if 0 <= self._cur_idx < len(self.pl):
-            self._load_track(self._cur_idx, autoplay=True)
+            self._playing = False  # ensure a consistent flag going in
+            self._start_if_cued()
 
     def _stop(self):
         try: pygame.mixer.Channel(self.ch).stop()
@@ -1367,12 +1528,22 @@ class DeckWidget(ctk.CTkFrame):
         if idx < 0 or idx >= len(self.pl):
             return
 
-        self._cur_idx = idx
         item = self.pl[idx]
         path = item["path"]
 
+        # Just set the current index — no reordering here. The queue's
+        # visible order only changes when a track actually finishes
+        # (see mark_played(), called from _poll()'s natural-finish
+        # handler below). Loading/cueing a track for playback doesn't
+        # touch its position — Auto DJ's own track selection
+        # (_next_unplayed) is what's responsible for not picking
+        # something already spoken for by either deck, rather than the
+        # queue jumping things around preemptively to fake that.
+        self._cur_idx = idx
+
         if autoplay:
             # Synchronous load+play
+            _t0 = time.monotonic()
             try: pygame.mixer.Channel(self.ch).stop()
             except Exception: pass
             self._playing = False
@@ -1384,6 +1555,7 @@ class DeckWidget(ctk.CTkFrame):
             self._loading  = False
 
             ok = self._prepare_track(path)
+            _t_prepare = time.monotonic() - _t0
             if not ok:
                 log.warning("DeckWidget: could not prepare %s", path)
                 _notify(self,
@@ -1393,6 +1565,10 @@ class DeckWidget(ctk.CTkFrame):
 
             dur = self.audio.get_sound_duration(path)
             self._cur_dur = dur
+            self._segue_fired = False
+            _t1 = time.monotonic()
+            self._cache_level_samples()
+            _t_cache = time.monotonic() - _t1
 
             self._track_lbl.configure(
                 text=item["label"][:40],
@@ -1403,6 +1579,13 @@ class DeckWidget(ctk.CTkFrame):
             self._playing    = True
             self._paused     = False
             self._play_start = time.monotonic()
+            _t_total = self._play_start - _t0
+            if _t_total > 1.0:
+                log.warning(
+                    "Deck %s: slow sync load of %r took %.2fs total "
+                    "(prepare=%.2fs, cache_level_samples=%.2fs)",
+                    self.label, item["label"], _t_total,
+                    _t_prepare, _t_cache)
             self.audio.notify_play(self.ch, item["label"],
                                    f"Deck {self.label}", path, dur)
             if self.session_log:
@@ -1455,11 +1638,17 @@ class DeckWidget(ctk.CTkFrame):
         def _worker(p=path, lbl=item["label"], gen=my_gen):
             ok = False
             err = None
+            _t0 = time.monotonic()
             try:
                 ok = self._prepare_track(p)
             except Exception as e:
                 err = e
                 log.warning("DeckWidget._load_track async: %s", e)
+            _elapsed = time.monotonic() - _t0
+            if _elapsed > 1.0:
+                log.warning(
+                    "Deck %s: slow ASYNC decode of %r took %.2fs",
+                    self.label, lbl, _elapsed)
             # Marshal back to UI thread for state cleanup + any user-facing
             # notification. Only the LATEST gen gets to touch UI state.
             try:
@@ -1485,6 +1674,8 @@ class DeckWidget(ctk.CTkFrame):
             self._time_lbl.configure(
                 text=f"0:00 / {_fmt(dur)}" if dur else "0:00 / --:--",
                 text_color=C["text_dim"])
+            self._segue_fired = False
+            self._cache_level_samples()
         else:
             # Load failed — surface to user
             self._time_lbl.configure(
@@ -1512,19 +1703,120 @@ class DeckWidget(ctk.CTkFrame):
             self._play_btn.configure(text="▶", fg_color=C["green"],
                                      hover_color=lighten(C["green"], 0.8))
 
-    def _notify_change(self):
+    def _notify_change(self, skip_autodj: bool = False):
         if self._on_deck_change:
-            try: self._on_deck_change()
+            try: self._on_deck_change(skip_autodj=skip_autodj)
             except Exception: pass
 
     def _next_unplayed(self) -> int:
-        """Return index of first unplayed track, or -1 if all played."""
+        """Return index of first unplayed track that isn't already
+        loaded on either deck, or -1 if none available. Checking both
+        decks' current index directly — not just the "played" flag —
+        is what actually prevents Auto DJ from re-selecting a track
+        that's already active elsewhere. Tracks now only move to the
+        bottom of the visible queue once they actually finish
+        (mark_played, on natural completion), not the moment they're
+        merely loaded, so the on-screen order reflects what's actually
+        coming up rather than jumping around as soon as something
+        gets cued."""
+        taken = {self._cur_idx}
+        if self.sibling is not None:
+            taken.add(self.sibling._cur_idx)
         for i, t in enumerate(self.pl.tracks()):
+            if i in taken:
+                continue
             if not t.get("played", False):
                 return i
         return -1
 
+    def _reindex_sibling_after_removal(self, removed_idx: int):
+        """move_to_bottom()/mark_played() pop the item at removed_idx
+        and append it to the end — everything that was after
+        removed_idx shifts down by one position. The sibling deck's
+        _cur_idx needs the same shift applied, or it silently starts
+        pointing at whatever track now occupies its old index instead
+        of the one it's actually supposed to be tracking. Unnoticed,
+        this is exactly what makes Auto DJ look like it's repeating,
+        skipping, or picking tracks in the wrong order — the index
+        drifts out of sync with what's actually in the list."""
+        sib = self.sibling
+        if sib is None:
+            return
+        if sib._cur_idx > removed_idx:
+            sib._cur_idx -= 1
+
     # ─── Poll ────────────────────────────────────────────────────
+
+    # ─── Segue detection ────────────────────────────────────────────
+
+    def _cache_level_samples(self):
+        """Cache a lightweight reference to the currently loaded
+        Sound's raw audio for on-demand level checking. Skips entirely
+        when Auto-Segue is off — no reason to pay for this on every
+        track load if the feature isn't being used. np.frombuffer is a
+        zero-copy view over the existing buffer, so this itself is
+        cheap; the actual per-channel mono-reduction and RMS math only
+        happens on the small ~0.3s window _check_segue actually needs,
+        not the whole track, and only near the end of playback."""
+        self._level_samples = None
+        if not self.cfg.config.get("segue_enabled", False):
+            return
+        try:
+            snd = self.audio.sounds.get(self.ch)
+            if snd is None:
+                return
+            self._level_samples = np.frombuffer(snd.get_raw(), dtype=np.int16)
+        except Exception as e:
+            log.warning("DeckWidget._cache_level_samples: %s", e)
+            self._level_samples = None
+
+    def _check_segue(self, elapsed: float, dur_s: float):
+        """Called every poll tick while playing. Fires the segue
+        callback (once per track) once we're in the last N% of the
+        track AND the recent audio level has dropped below the
+        configured threshold — i.e. the track is actually fading out,
+        not just "N seconds left" regardless of what's playing."""
+        if self._segue_fired or self._level_samples is None or dur_s <= 0:
+            return
+        if not self.cfg.config.get("segue_enabled", False):
+            return
+        if time.monotonic() < self._seek_settle_until:
+            return
+        window_pct = max(0.5, min(50.0,
+                          self.cfg.config.get("segue_window_pct", 5.0)))
+        if elapsed / dur_s < (1.0 - window_pct / 100.0):
+            return
+
+        MIXER_RATE     = 44100
+        WINDOW_SECONDS = 0.3
+        total_frames = len(self._level_samples) // 2   # interleaved stereo
+        frame_idx    = int(elapsed * MIXER_RATE)
+        window       = int(WINDOW_SECONDS * MIXER_RATE)
+        start_frame  = max(0, frame_idx - window)
+        end_frame    = min(total_frames, frame_idx)
+        if end_frame <= start_frame:
+            return
+
+        # Only the small window actually needed gets mono-reduced and
+        # cast to float — the rest of the track's samples are never
+        # touched, keeping this cheap regardless of track length.
+        chunk = self._level_samples[start_frame * 2: end_frame * 2]
+        if chunk.size == 0:
+            return
+        if chunk.size % 2 == 0:
+            chunk = chunk.reshape(-1, 2).mean(axis=1)
+        chunk = chunk.astype(np.float64)
+        rms   = float(np.sqrt(np.mean(chunk ** 2)))
+        level_db = 20 * np.log10(rms / 32768.0) if rms > 1e-6 else -120.0
+
+        threshold_db = self.cfg.config.get("segue_threshold_db", -30.0)
+        if level_db <= threshold_db:
+            self._segue_fired = True
+            if self._on_segue:
+                try:
+                    self._on_segue(self)
+                except Exception as e:
+                    log.warning("DeckWidget._check_segue callback: %s", e)
 
     def _poll(self):
         try:
@@ -1532,14 +1824,21 @@ class DeckWidget(ctk.CTkFrame):
                 ch = pygame.mixer.Channel(self.ch)
                 if not ch.get_busy():
                     finished_idx = self._cur_idx
+                    finished_label = (self.pl[finished_idx]["label"]
+                                     if 0 <= finished_idx < len(self.pl)
+                                     else "?")
                     self._playing = False
                     self._update_play_btn()
                     self._track_lbl.configure(text_color=C["text_dim"])
                     try: self._seek.reset()
                     except Exception: pass
                     # Mark played and move to bottom
+                    self._reindex_sibling_after_removal(finished_idx)
                     new_idx = self.pl.mark_played(finished_idx)
                     self._cur_idx = new_idx
+                    log.warning(
+                        "Deck %s: FINISHED %r (was idx %d, moved to %d)",
+                        self.label, finished_label, finished_idx, new_idx)
                     # Auto DJ (the single alternating toggle in the
                     # playlist panel) picks up progression from here —
                     # see MixerView._on_deck_change().
@@ -1563,6 +1862,7 @@ class DeckWidget(ctk.CTkFrame):
                         if dur_s > 0:
                             self._waveform.set_position(elapsed / dur_s)
                     except Exception: pass
+                    self._check_segue(elapsed, dur_s)
             elif self._paused:
                 # Frozen position — don't let wall-clock drift advance the bar
                 try: self._seek.set_position(self._paused_pos, self._cur_dur)
@@ -1590,17 +1890,19 @@ class CrossfaderBar(ctk.CTkFrame):
     AUTO_XFADE_SECS = 5.0
     STEP_MS         = 40
 
-    def __init__(self, parent, deck_a, deck_b, **kw):
+    def __init__(self, parent, deck_a, deck_b, cfg=None, **kw):
         super().__init__(parent, fg_color=C["bg2"], corner_radius=6, **kw)
         self._deck_a   = deck_a
         self._deck_b   = deck_b
+        self.cfg       = cfg
         self._fading   = False
         self._fade_job = None
+        self._settings_popup = None
         self._build()
 
     def _build(self):
         row = ctk.CTkFrame(self, fg_color="transparent")
-        row.pack(fill="x", padx=8, pady=6)
+        row.pack(fill="x", padx=8, pady=(6, 2))
 
         ctk.CTkLabel(row, text="A",
                      font=ctk.CTkFont("Segoe UI", 14, "bold"),
@@ -1628,16 +1930,119 @@ class CrossfaderBar(ctk.CTkFrame):
         _xfade_reset_btn.pack(side="right", padx=(8, 0))
         add_tooltip(_xfade_reset_btn, "Reset crossfader to center")
 
-        self._auto_btn = ctk.CTkButton(
-            row, text=f"Auto ↔ {int(self.AUTO_XFADE_SECS)}s",
-            width=100, height=28, corner_radius=4,
+        self._manual_btn = ctk.CTkButton(
+            row, text=f"⇄ Fade Now",
+            width=90, height=28, corner_radius=4,
             fg_color=C["btn"],
             font=ctk.CTkFont("Segoe UI", 10, "bold"),
-            command=self._toggle_auto)
-        self._auto_btn.pack(side="right", padx=4)
-        add_tooltip(self._auto_btn,
-                    f"Auto-crossfade over {int(self.AUTO_XFADE_SECS)}s "
-                    "when the leading deck nears its end")
+            command=self._toggle_manual)
+        self._manual_btn.pack(side="right", padx=4)
+        add_tooltip(self._manual_btn,
+                    f"Manually crossfade to the other side over "
+                    f"{int(self.AUTO_XFADE_SECS)}s, right now")
+
+        # ── Auto-Segue row ──────────────────────────────────────────
+        seg_row = ctk.CTkFrame(self, fg_color="transparent")
+        seg_row.pack(fill="x", padx=8, pady=(0, 6))
+
+        segue_on = bool(self.cfg.config.get("segue_enabled", False)) \
+                   if self.cfg else False
+        self._segue_var = ctk.BooleanVar(value=segue_on)
+        segue_switch = ctk.CTkSwitch(
+            seg_row, text="Auto-Segue", variable=self._segue_var,
+            font=ctk.CTkFont("Segoe UI", 10, "bold"),
+            progress_color=C["green"],
+            command=self._on_segue_toggle)
+        segue_switch.pack(side="left")
+        add_tooltip(segue_switch,
+                    "Automatically crossfade to the other deck when the\n"
+                    "leading track is near its end AND actually fading "
+                    "out\n(not just a fixed number of seconds left)")
+
+        self._segue_status_lbl = ctk.CTkLabel(
+            seg_row, text="", font=ctk.CTkFont("Segoe UI", 9),
+            text_color=C["text_dim"])
+        self._segue_status_lbl.pack(side="left", padx=(8, 0))
+        self._update_segue_status_label()
+
+        _segue_cfg_btn = ctk.CTkButton(
+            seg_row, text="⚙", width=26, height=22, corner_radius=4,
+            fg_color=C["btn"], hover_color=C["btn_hover"],
+            font=ctk.CTkFont("Segoe UI", 11),
+            command=self._open_segue_settings)
+        _segue_cfg_btn.pack(side="right")
+        add_tooltip(_segue_cfg_btn, "Adjust Auto-Segue threshold and window")
+
+    def _update_segue_status_label(self):
+        if not self.cfg:
+            return
+        db  = self.cfg.config.get("segue_threshold_db", -30.0)
+        pct = self.cfg.config.get("segue_window_pct", 5.0)
+        self._segue_status_lbl.configure(
+            text=f"below {db:.0f}dB in last {pct:.0f}% of track")
+
+    def _on_segue_toggle(self):
+        if self.cfg:
+            self.cfg.config["segue_enabled"] = self._segue_var.get()
+            self.cfg.save()
+
+    def _open_segue_settings(self):
+        if self._settings_popup is not None:
+            try:
+                if self._settings_popup.winfo_exists():
+                    self._settings_popup.lift()
+                    return
+            except Exception:
+                pass
+        if not self.cfg:
+            return
+
+        popup = ctk.CTkToplevel(self)
+        popup.title("Auto-Segue Settings")
+        popup.geometry("320x180")
+        popup.attributes("-topmost", True)
+        popup.transient(self.winfo_toplevel())
+        self._settings_popup = popup
+
+        ctk.CTkLabel(popup, text="Trigger threshold (dB):",
+                     font=ctk.CTkFont("Segoe UI", 11)).pack(
+                         padx=12, pady=(14, 2), anchor="w")
+        db_var = ctk.DoubleVar(
+            value=self.cfg.config.get("segue_threshold_db", -30.0))
+        db_lbl = ctk.CTkLabel(popup, text=f"{db_var.get():.0f} dB",
+                              font=ctk.CTkFont("Segoe UI", 10),
+                              text_color=C["text_dim"])
+        db_lbl.pack(anchor="w", padx=12)
+
+        def _on_db(v):
+            db_lbl.configure(text=f"{float(v):.0f} dB")
+            self.cfg.config["segue_threshold_db"] = float(v)
+            self.cfg.save()
+            self._update_segue_status_label()
+
+        ctk.CTkSlider(popup, from_=-50, to=-10, number_of_steps=40,
+                      variable=db_var, command=_on_db
+                      ).pack(fill="x", padx=12, pady=(0, 10))
+
+        ctk.CTkLabel(popup, text="Trigger window (% of track remaining):",
+                     font=ctk.CTkFont("Segoe UI", 11)).pack(
+                         padx=12, pady=(4, 2), anchor="w")
+        pct_var = ctk.DoubleVar(
+            value=self.cfg.config.get("segue_window_pct", 5.0))
+        pct_lbl = ctk.CTkLabel(popup, text=f"{pct_var.get():.0f}%",
+                               font=ctk.CTkFont("Segoe UI", 10),
+                               text_color=C["text_dim"])
+        pct_lbl.pack(anchor="w", padx=12)
+
+        def _on_pct(v):
+            pct_lbl.configure(text=f"{float(v):.0f}%")
+            self.cfg.config["segue_window_pct"] = float(v)
+            self.cfg.save()
+            self._update_segue_status_label()
+
+        ctk.CTkSlider(popup, from_=1, to=20, number_of_steps=19,
+                      variable=pct_var, command=_on_pct
+                      ).pack(fill="x", padx=12, pady=(0, 10))
 
     def _on_slide(self, v: float):
         import math
@@ -1655,19 +2060,48 @@ class CrossfaderBar(ctk.CTkFrame):
         self._slider.set(0.5)
         self._on_slide(0.5)
 
-    def _toggle_auto(self):
+    def _toggle_manual(self):
         if self._fading:
             self._cancel_auto()
         else:
-            cur = float(self._slider.get())
+            self._start_fade()
+            self._manual_btn.configure(text="⏹ Cancel",
+                                       fg_color=C["amber"],
+                                       text_color=C["bg"])
+
+    def start_auto_fade(self, target_deck: str = None):
+        """Called automatically when a track finishes/segues. Starts a
+        fade only if one isn't already running — never cancels, unlike
+        the manual button (an in-progress automatic fade shouldn't be
+        interrupted by a second detection firing a moment later).
+
+        target_deck ("A" or "B") should always be passed here — it's
+        the deck that's actually audible/should become audible, known
+        directly by the caller. Without it, this fell back to guessing
+        the direction from the crossfader's current slider position
+        (assuming "whichever side is favored must be the one ending"),
+        which is wrong whenever the slider isn't clearly favoring one
+        side — e.g. sitting near center — and could fade TOWARD the
+        deck that just went silent instead of the one that's actually
+        playing, making the new track inaudible right as it started."""
+        if self._fading:
+            return
+        self._start_fade(target_deck=target_deck)
+
+    def _start_fade(self, target_deck: str = None):
+        cur = float(self._slider.get())
+        if target_deck == "A":
+            self._fade_target = 0.0
+        elif target_deck == "B":
+            self._fade_target = 1.0
+        else:
+            # No explicit target (manual button) — infer from current
+            # position: fade away from whichever side is favored.
             self._fade_target = 0.0 if cur >= 0.5 else 1.0
-            self._fade_start  = cur
-            self._fade_t0     = time.monotonic()
-            self._fading      = True
-            self._auto_btn.configure(text="⏹ Cancel",
-                                     fg_color=C["amber"],
-                                     text_color=C["bg"])
-            self._fade_step()
+        self._fade_start  = cur
+        self._fade_t0     = time.monotonic()
+        self._fading      = True
+        self._fade_step()
 
     def _fade_step(self):
         if not self._fading:
@@ -1680,9 +2114,8 @@ class CrossfaderBar(ctk.CTkFrame):
             self._fade_job = self._slider.after(self.STEP_MS, self._fade_step)
         else:
             self._fading = False
-            self._auto_btn.configure(
-                text=f"Auto ↔ {int(self.AUTO_XFADE_SECS)}s",
-                fg_color=C["btn"], text_color=C["text"])
+            self._manual_btn.configure(
+                text="⇄ Fade Now", fg_color=C["btn"], text_color=C["text"])
 
     def _cancel_auto(self):
         self._fading = False
@@ -1690,9 +2123,8 @@ class CrossfaderBar(ctk.CTkFrame):
             try: self._slider.after_cancel(self._fade_job)
             except Exception: pass
             self._fade_job = None
-        self._auto_btn.configure(
-            text=f"Auto ↔ {int(self.AUTO_XFADE_SECS)}s",
-            fg_color=C["btn"], text_color=C["text"])
+        self._manual_btn.configure(
+            text="⇄ Fade Now", fg_color=C["btn"], text_color=C["text"])
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -1793,13 +2225,20 @@ class MixerView(ctk.CTkFrame):
             color=C["amber"])
         self.deck_b.pack(side="left", fill="both", expand=True, padx=(3, 0))
 
+        self.deck_a.sibling = self.deck_b
+        self.deck_b.sibling = self.deck_a
+
         # ── Crossfader row ─────────────────────────────────────────
         xf_row = ctk.CTkFrame(self, fg_color=C["bg2"], corner_radius=6)
         xf_row.pack(fill="x", padx=6, pady=4)
 
-        self.crossfader = CrossfaderBar(xf_row, self.deck_a, self.deck_b)
+        self.crossfader = CrossfaderBar(xf_row, self.deck_a, self.deck_b,
+                                        cfg=self.cfg)
         self.crossfader.pack(side="left", fill="x", expand=True)
         self.crossfader._on_slide(0.5)
+
+        self.deck_a._on_segue = self._on_deck_segue
+        self.deck_b._on_segue = self._on_deck_segue
 
         # ── Shared playlist panel (Auto DJ toggle lives in its header) ──
         self._pl_panel = SharedPlaylistPanel(
@@ -1892,13 +2331,41 @@ class MixerView(ctk.CTkFrame):
                 text="🤖 Auto DJ: OFF",
                 fg_color=C["btn"], text_color=C["text"])
 
-    def _on_deck_change(self):
+    def _on_deck_segue(self, deck):
+        """Called by DeckWidget._check_segue when a track is genuinely
+        fading out near its end (not just "N seconds left" — the
+        actual level dropped). Makes sure the other deck is actually
+        playing first, so the crossfade blends two live sources
+        instead of fading into silence, then starts the crossfade —
+        explicitly toward `other`, since we already know for certain
+        that's the deck that should become audible. Not passing this
+        through and letting the crossfader guess from slider position
+        was the cause of it sometimes fading toward the deck that just
+        finished (silence) instead of the one that's actually playing."""
+        other = self.deck_b if deck is self.deck_a else self.deck_a
+        try:
+            if not other._playing:
+                other._start_if_cued()
+            self.crossfader.start_auto_fade(target_deck=other.label)
+        except Exception as e:
+            log.warning("MixerView._on_deck_segue: %s", e)
+
+    def _on_deck_change(self, skip_autodj: bool = False):
         """Called by either deck when its state changes. Drives Auto DJ:
         alternates playback between Deck A and Deck B automatically,
         rather than just pre-cueing the next track and waiting for a
-        manual play."""
+        manual play.
+
+        skip_autodj=True is used for a deliberate manual clear (the
+        deck's ✕ button) — the playlist panel still gets refreshed as
+        normal, but Auto DJ's own "keep this deck pre-cued" logic is
+        skipped entirely, so clearing a deck doesn't get silently
+        undone by Auto DJ immediately reloading something onto it."""
         try: self._pl_panel.notify_deck_change()
         except Exception: pass
+
+        if skip_autodj:
+            return
 
         if not self._auto_dj:
             self._auto_dj_active_key = None
@@ -1917,10 +2384,39 @@ class MixerView(ctk.CTkFrame):
             # Neither deck is active. If one WAS active a moment ago,
             # it just finished — auto-start whatever's cued on the
             # other (idle) deck instead of leaving it sitting there.
-            if prev_active_key in ("A", "B"):
+            # But if every track in the playlist has already been
+            # played, don't restart anything — without this check,
+            # Auto DJ just keeps replaying whatever two tracks happen
+            # to still be sitting loaded on each deck, back and forth,
+            # forever, since _next_unplayed() has nothing left to hand
+            # out to replace them.
+            all_played = (len(self.playlist) > 0 and
+                         all(t.get("played", False)
+                             for t in self.playlist.tracks()))
+            if prev_active_key in ("A", "B") and not all_played:
                 idle_deck = self.deck_b if prev_active_key == "A" else self.deck_a
+                idle_label = (idle_deck.pl[idle_deck._cur_idx]["label"]
+                             if 0 <= idle_deck._cur_idx < len(idle_deck.pl)
+                             else "(nothing cued)")
+                log.warning(
+                    "AutoDJ: both idle, prev=%s -> starting %s on deck %s "
+                    "(idx=%d)", prev_active_key, idle_label,
+                    idle_deck.label, idle_deck._cur_idx)
                 if 0 <= idle_deck._cur_idx < len(idle_deck.pl):
                     idle_deck._play_pause()
+                    # If that actually started playback, _play_pause()
+                    # -> _start_if_cued() already called _notify_change()
+                    # synchronously, which RE-ENTERED this exact method
+                    # and correctly recorded the new active deck in
+                    # _auto_dj_active_key. Don't fall through to the
+                    # unconditional reset below — it would immediately
+                    # overwrite that correct value back to None, and
+                    # Auto DJ would "forget" a deck is playing at all.
+                    # That was the actual cause of "hands off from A to
+                    # B once, then just stops" — the A->B handoff itself
+                    # worked, but the state got wiped right after, so
+                    # there was nothing left to trigger the B->A handoff.
+                    return
             self._auto_dj_active_key = None
             return
 
@@ -1932,8 +2428,29 @@ class MixerView(ctk.CTkFrame):
             active_key, idle = "B", self.deck_a
         self._auto_dj_active_key = active_key
 
+        if idle._loading:
+            # An async load for this deck is already in flight. Without
+            # this check, _load_track's own notify-on-start (fired
+            # before the decode even finishes, so the UI reflects the
+            # cue immediately) re-enters this method while the track it
+            # just started loading is technically still "unplayed" and
+            # sitting wherever move_to_bottom put it — _next_unplayed()
+            # then finds a DIFFERENT unplayed track and triggers ANOTHER
+            # load on top of the one already running. That repeats
+            # synchronously, as fast as Python can recurse, hammering
+            # one deck with overlapping decodes that get slower as more
+            # pile up — this was the real cause of the runaway slowdown,
+            # not the segue feature specifically (segue just made it
+            # easier to trigger by firing more deck-change events).
+            return
+
         nxt = idle._next_unplayed()
         if nxt >= 0 and idle._cur_idx != nxt:
+            nxt_label = idle.pl[nxt]["label"] if nxt < len(idle.pl) else "?"
+            log.warning(
+                "AutoDJ: active=%s, pre-cueing %r (idx=%d) onto idle "
+                "deck %s (was idx=%d)", active_key, nxt_label, nxt,
+                idle.label, idle._cur_idx)
             idle._load_track(nxt, autoplay=False)
 
     # ── Public API ────────────────────────────────────────────────

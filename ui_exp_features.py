@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
-from config import C, MARKERS_DIR, lighten
+from config import C, MARKERS_DIR, get_show_data_dir, lighten
 
 log = logging.getLogger("icecat.exp")
 
@@ -520,12 +520,17 @@ class MarkerExportDialog(ctk.CTkToplevel):
             default_name = f"labels_{ts}.txt"
             filetypes    = [("Audacity Labels", "*.txt"), ("All", "*.*")]
 
+        markers_dir = get_show_data_dir(self.cfg.config) / "markers"
+        try:
+            markers_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as e:
+            log.warning("ui_exp_features.py: markers_dir mkdir: %s", e)
         path = filedialog.asksaveasfilename(
             title=f"Save {fmt.title()} Markers",
             initialfile=default_name,
             defaultextension=".csv" if fmt == "audition" else ".txt",
             filetypes=filetypes,
-            initialdir=str(MARKERS_DIR))
+            initialdir=str(markers_dir))
         if not path:
             return
 

@@ -178,8 +178,13 @@ class SoundButton(tk.Frame):
                 # Stop and restart
                 self.audio.stop(self._channel_idx)
             else:
-                # Normal toggle: stop
-                self.audio.stop(self._channel_idx)
+                # Normal toggle: stop (fading out first if this
+                # button's Fade Stop setting is on)
+                if slot.get("fade_stop", False):
+                    ms = int(self.cfg.config.get("fade_duration", 3.0) * 1000)
+                    self.audio.fade_stop(self._channel_idx, ms)
+                else:
+                    self.audio.stop(self._channel_idx)
                 self._set_playing(False)
                 return
 
@@ -253,6 +258,10 @@ class SoundButton(tk.Frame):
                 label=("☑  Overlap: ON"
                        if slot.get("overlap") else "☐  Overlap: OFF"),
                 command=self._toggle_overlap)
+            m.add_command(
+                label=("☑  Fade Stop: ON"
+                       if slot.get("fade_stop") else "☐  Fade Stop: OFF"),
+                command=self._toggle_fade_stop)
             
             # Volume submenu
             vol_menu = tk.Menu(m, tearoff=0,
@@ -369,6 +378,12 @@ class SoundButton(tk.Frame):
         self.cfg.save()
         self.refresh()
 
+    def _toggle_fade_stop(self):
+        slot = self.cfg.config[self.slot_source][self.idx]
+        slot["fade_stop"] = not slot.get("fade_stop", False)
+        self.cfg.save()
+        self.refresh()
+
     def _set_volume(self, vol: float):
         """Set per-button volume (0.0 to 1.0)."""
         self.cfg.config[self.slot_source][self.idx]["volume"] = vol
@@ -401,6 +416,7 @@ class SoundButton(tk.Frame):
             "label": f"Sound {self.idx+1}", "file": "",
             "color": "", "text_color": "",
             "loop": False, "overlap": False, "hotkey": "",
+            "fade_stop": False,
             "fx": copy.deepcopy(DEFAULT_FX),
         }
         self.cfg.save()
@@ -1499,13 +1515,13 @@ class SoundboardFrame(ctk.CTkFrame):
         self._grid_frame.pack(fill="both", expand=True)
         self._build_bank_grid(self._current_bank)
 
-        # Keyboard arrow nav
-        try:
-            root = self.winfo_toplevel()
-            root.bind("<Left>",  lambda e: self._prev_bank(), add="+")
-            root.bind("<Right>", lambda e: self._next_bank(), add="+")
-        except Exception as e:
-            log.warning("ui_soundboard.py:_build keyboard nav: %s", e)
+        # Bank switching via arrow keys is available as the
+        # configurable bank_prev/bank_next hotkeys (Settings →
+        # Hotkeys) — deliberately not bound here as well. A hardcoded
+        # global root-window binding here fired on every Left/Right
+        # keypress regardless of what had focus, including while
+        # typing in a text box (Notes, etc.), hijacking normal cursor
+        # movement to switch soundboard banks instead.
 
     # ── BOARD volume + fade ──────────────────────────────────────────
 
