@@ -1157,16 +1157,37 @@ class SettingsWindow(ctk.CTkToplevel):
                   "Integrations", "About"]:
             tabs.add(n)
 
-        self._tab_streaming(tabs.tab("Streaming"))
-        self._tab_show(tabs.tab("Show"))
-        self._tab_audio(tabs.tab("Audio"))
-        self._tab_soundboard(tabs.tab("Soundboard"))
-        self._tab_hotkeys(tabs.tab("Hotkeys"))
-        self._tab_midi(tabs.tab("MIDI"))
-        self._tab_websites(tabs.tab("Websites"))
-        self._tab_visual(tabs.tab("Visual"))
-        self._tab_integrations(tabs.tab("Integrations"))
-        self._tab_about(tabs.tab("About"))
+        import traceback as _tb
+        for _name, _fn, _tabname in [
+            ("Streaming",    self._tab_streaming,    "Streaming"),
+            ("Show",         self._tab_show,         "Show"),
+            ("Audio",        self._tab_audio,        "Audio"),
+            ("Soundboard",   self._tab_soundboard,   "Soundboard"),
+            ("Hotkeys",      self._tab_hotkeys,      "Hotkeys"),
+            ("MIDI",         self._tab_midi,         "MIDI"),
+            ("Websites",     self._tab_websites,     "Websites"),
+            ("Visual",       self._tab_visual,       "Visual"),
+            ("Integrations", self._tab_integrations, "Integrations"),
+            ("About",        self._tab_about,        "About"),
+        ]:
+            try:
+                _fn(tabs.tab(_tabname))
+                _frame = tabs.tab(_tabname)
+                _frame.update_idletasks()
+                log.info(
+                    "SettingsWindow._build: tab '%s' built OK — "
+                    "%d children, frame size %dx%d",
+                    _name, len(_frame.winfo_children()),
+                    _frame.winfo_width(), _frame.winfo_height())
+            except Exception as e:
+                log.error("SettingsWindow._build: '%s' tab failed to build: %s\n%s",
+                          _name, e, _tb.format_exc())
+                ctk.CTkLabel(
+                    tabs.tab(_tabname),
+                    text=f"⚠  This tab failed to load.\n{type(e).__name__}: {e}\n"
+                         f"See icecat.log for details.",
+                    text_color=C["amber"], justify="left"
+                ).pack(padx=16, pady=16, anchor="w")
 
     def _lbl(self, p, t, bold=False):
         ctk.CTkLabel(p, text=t,
@@ -3856,6 +3877,21 @@ class SettingsWindow(ctk.CTkToplevel):
     # ── Save ──────────────────────────────────────────────────────
 
     def _save(self):
+        try:
+            self._save_impl()
+        except Exception as e:
+            import traceback as _tb
+            log.error("SettingsWindow._save: save failed: %s\n%s",
+                      e, _tb.format_exc())
+            messagebox.showwarning(
+                "Settings",
+                f"Some settings may not have saved correctly "
+                f"({type(e).__name__}: {e}).\n\n"
+                f"See icecat.log for details. Closing Settings.")
+        finally:
+            self.destroy()
+
+    def _save_impl(self):
         c = self.cfg.config
 
         # Streaming
@@ -4203,12 +4239,16 @@ class SettingsWindow(ctk.CTkToplevel):
         except ValueError:
             c["nowplaying_flash_secs"] = 30
 
-        # Integrations
-        c["discord_enabled"] = self._discord_en.get()
-        c["discord_webhook"] = self._discord_url.get().strip()
-        c["discord_message"] = self._discord_msg.get().strip()
-        lbl = self._browser.get()
-        c["browser_preference"] = self._browser_paths.get(lbl, "")
+        # Integrations (guarded — tab may have failed to build on some installs)
+        if hasattr(self, "_discord_en"):
+            c["discord_enabled"] = self._discord_en.get()
+        if hasattr(self, "_discord_url"):
+            c["discord_webhook"] = self._discord_url.get().strip()
+        if hasattr(self, "_discord_msg"):
+            c["discord_message"] = self._discord_msg.get().strip()
+        if hasattr(self, "_browser"):
+            lbl = self._browser.get()
+            c["browser_preference"] = self._browser_paths.get(lbl, "")
 
         self.cfg.save()
 
@@ -4233,8 +4273,6 @@ class SettingsWindow(ctk.CTkToplevel):
         if theme_changed:
             self.cfg.apply_theme(new_theme)
             self.app.refresh_theme()
-
-        self.destroy()
 
 
 
