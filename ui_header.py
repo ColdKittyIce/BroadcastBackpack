@@ -1141,42 +1141,34 @@ class HeaderFrame(ctk.CTkFrame):
         mid = ctk.CTkFrame(self, fg_color="transparent")
         mid.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=4)
 
-        # ON AIR badge
+        # ON AIR status card — one badge for everything "am I live?":
+        #   line 1: the app's own state (OFF AIR / CONNECTING / ON AIR)
+        #   line 2: what Prankcast reports (+ show line, if VoIP.ms is on)
         self.onair_frame = ctk.CTkFrame(
-            mid, width=96, height=36, corner_radius=6, fg_color=C["surface"])
+            mid, width=170, height=40, corner_radius=6, fg_color=C["surface"])
         self.onair_frame.pack(side="left", padx=(0, 6))
         self.onair_frame.pack_propagate(False)
         self.onair_lbl = ctk.CTkLabel(
             self.onair_frame, text="● OFF AIR",
             font=ctk.CTkFont("Segoe UI", 11, "bold"),
-            text_color=C["text_dim"])
-        self.onair_lbl.place(relx=0.5, rely=0.5, anchor="center")
-
-        # Show-line routing status (VoIP.ms)
-        self.showline_frame = ctk.CTkFrame(
-            mid, width=140, height=36, corner_radius=6, fg_color=C["surface"])
-        self.showline_frame.pack(side="left", padx=(0, 6))
-        self.showline_frame.pack_propagate(False)
-        self.showline_lbl = ctk.CTkLabel(
-            self.showline_frame, text="Show Line: —",
-            font=ctk.CTkFont("Segoe UI", 11, "bold"),
-            text_color=C["text_dim"])
-        self.showline_lbl.place(relx=0.5, rely=0.5, anchor="center")
-
-        # Prankcast's own live status (status API) — what listeners see
-        self.pc_frame = ctk.CTkFrame(
-            mid, width=128, height=36, corner_radius=6, fg_color=C["surface"])
-        self.pc_frame.pack(side="left", padx=(0, 6))
-        self.pc_frame.pack_propagate(False)
-        self.pc_lbl = ctk.CTkLabel(
-            self.pc_frame, text="Prankcast: —",
-            font=ctk.CTkFont("Segoe UI", 11, "bold"),
-            text_color=C["text_dim"])
-        self.pc_lbl.place(relx=0.5, rely=0.5, anchor="center")
-        add_tooltip(self.pc_frame,
-                    "Prankcast's own live status, checked every 20–45s.\n"
-                    "Green = Prankcast shows you live (with listener count).\n"
-                    "Red = you're live here but Prankcast isn't showing it.")
+            text_color=C["text_dim"], height=16)
+        self.onair_lbl.place(relx=0.5, rely=0.32, anchor="center")
+        self.onair_sub = ctk.CTkLabel(
+            self.onair_frame, text="",
+            font=ctk.CTkFont("Segoe UI", 9),
+            text_color=C["text_dim"], height=12)
+        self.onair_sub.place(relx=0.5, rely=0.74, anchor="center")
+        self._onair_state = "off"     # off | connecting | live
+        self._pc_state    = "offline"
+        self._pc_listeners = 0
+        self._sl_state    = None      # None until VoIP.ms reports
+        add_tooltip(self.onair_frame,
+                    "Top line: your show in this app.\n"
+                    "Bottom line: what Prankcast reports (green ✓ with\n"
+                    "listener count = listeners can hear you; red = you're\n"
+                    "live here but Prankcast isn't showing it — check the\n"
+                    "stream) and, if VoIP.ms routing is on, your show line.")
+        self._render_onair()
 
         # LIVE timer block
         live_blk = ctk.CTkFrame(mid, fg_color="transparent")
@@ -1670,19 +1662,15 @@ class HeaderFrame(ctk.CTkFrame):
 
     def set_on_air(self, live: bool):
         c = self.app.cfg.get_btn_custom("golive", 0)
+        self._onair_state = "live" if live else "off"
         if live:
-            self.onair_lbl.configure(text="● ON AIR",
-                                      text_color=C["red"])
-            self.onair_frame.configure(fg_color="#3a0808")
             self.golive_btn.configure(text="END LIVE",
                                        fg_color=C["red_dim"])
         else:
-            self.onair_lbl.configure(text="● OFF AIR",
-                                      text_color=C["text_dim"])
-            self.onair_frame.configure(fg_color=C["surface"])
             self.golive_btn.configure(
                 text=c.get("label","GO LIVE") or "GO LIVE",
                 fg_color=c.get("color",C["blue"]) or C["blue"])
+        self._render_onair()
 
     def set_show_line_status(self, state: str):
         """
@@ -1690,18 +1678,8 @@ class HeaderFrame(ctk.CTkFrame):
                'offline' -> routed to the IVR, normal/off-show state
                'error'   -> last routing update failed
         """
-        if state == "live":
-            self.showline_lbl.configure(text="Show Line: LIVE",
-                                         text_color=C["red"])
-            self.showline_frame.configure(fg_color="#3a0808")
-        elif state == "error":
-            self.showline_lbl.configure(text="Show Line: ERROR",
-                                         text_color=C["amber"])
-            self.showline_frame.configure(fg_color=C["surface"])
-        else:
-            self.showline_lbl.configure(text="Show Line: IVR",
-                                         text_color=C["text_dim"])
-            self.showline_frame.configure(fg_color=C["surface"])
+        self._sl_state = state
+        self._render_onair()
 
     def set_prankcast_status(self, state: str, listeners: int = 0):
         """
@@ -1711,38 +1689,64 @@ class HeaderFrame(ctk.CTkFrame):
                'error'    -> couldn't reach the status API
                'disabled' -> badge turned off in Settings
         """
-        try:
-            if state == "live":
-                self.pc_lbl.configure(
-                    text=f"Prankcast ● {listeners}🎧",
-                    text_color=C["green"])
-                self.pc_frame.configure(fg_color="#08300f")
-            elif state == "mismatch":
-                self.pc_lbl.configure(text="Prankcast: NOT LIVE",
-                                      text_color=C["red"])
-                self.pc_frame.configure(fg_color="#3a0808")
-            elif state == "error":
-                self.pc_lbl.configure(text="Prankcast: ?",
-                                      text_color=C["amber"])
-                self.pc_frame.configure(fg_color=C["surface"])
-            elif state == "disabled":
-                self.pc_lbl.configure(text="Prankcast: off",
-                                      text_color=C["text_dim"])
-                self.pc_frame.configure(fg_color=C["surface"])
-            else:
-                self.pc_lbl.configure(text="Prankcast: off air",
-                                      text_color=C["text_dim"])
-                self.pc_frame.configure(fg_color=C["surface"])
-        except Exception as e:
-            log.warning("ui_header.py:set_prankcast_status: %s", e)
+        self._pc_state = state
+        self._pc_listeners = listeners
+        self._render_onair()
 
     def set_connecting(self):
         """Show a connecting state while waiting for stream."""
-        self.onair_lbl.configure(text="● CONNECTING",
-                                  text_color=C["amber"])
-        self.onair_frame.configure(fg_color="#2a1e00")
+        self._onair_state = "connecting"
         self.golive_btn.configure(text="CANCEL",
                                    fg_color=C["btn"])
+        self._render_onair()
+
+    def _render_onair(self):
+        """Draw the combined ON AIR card from the app, Prankcast and
+        show-line states."""
+        try:
+            st = self._onair_state
+            if st == "live":
+                top, top_col, bg = "● ON AIR", C["red"], "#3a0808"
+            elif st == "connecting":
+                top, top_col, bg = "● CONNECTING", C["amber"], "#2a1e00"
+            else:
+                top, top_col, bg = "● OFF AIR", C["text_dim"], C["surface"]
+
+            parts, sub_col = [], C["text_dim"]
+            pc = self._pc_state
+            if pc == "live":
+                parts.append(f"Prankcast ✓ {self._pc_listeners}🎧")
+                sub_col = C["green"]
+                if st != "live":
+                    bg = "#08300f"   # Prankcast has you live, app doesn't
+            elif pc == "mismatch":
+                parts.append("Prankcast ✗ NOT LIVE")
+                sub_col = C["red"]
+            elif pc == "error":
+                parts.append("Prankcast ?")
+                sub_col = C["amber"]
+            elif pc == "offline" and st == "live":
+                parts.append("Prankcast: checking…")
+            # 'disabled' / off-air 'offline' -> nothing to add
+
+            sl = self._sl_state
+            if sl == "live":
+                parts.append("Line: Queue")
+            elif sl == "offline":
+                parts.append("Line: IVR")
+            elif sl == "error":
+                parts.append("Line ERROR")
+                if sub_col == C["text_dim"]:
+                    sub_col = C["amber"]
+
+            self.onair_lbl.configure(text=top, text_color=top_col)
+            self.onair_sub.configure(text="  ·  ".join(parts),
+                                     text_color=sub_col)
+            self.onair_frame.configure(fg_color=bg)
+            # Center the top line when there's no second line
+            self.onair_lbl.place_configure(rely=0.32 if parts else 0.5)
+        except Exception as e:
+            log.warning("ui_header.py:_render_onair: %s", e)
 
     def update_live(self, hh, mm, ss):
         self.live_lbl.configure(
@@ -1825,7 +1829,7 @@ class HeaderFrame(ctk.CTkFrame):
             if hasattr(self, "panic_btn"):
                 self.panic_btn.configure(fg_color=C["panic"])
             if hasattr(self, "onair_frame"):
-                self.onair_frame.configure(fg_color=C["surface"])
+                self._render_onair()
         except Exception as e:
             log.warning("ui_header.py:refresh_theme: %s", e)
             pass

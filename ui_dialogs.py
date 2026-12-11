@@ -3835,7 +3835,7 @@ class SettingsWindow(ctk.CTkToplevel):
             value=self.cfg.config.get("prankcast_status_badge_enabled",
                                       True))
         ctk.CTkCheckBox(sf,
-            text="Show Prankcast live badge in the header",
+            text="Show Prankcast live status on the ON AIR badge",
             variable=self._pc_badge_en,
             fg_color=C["blue_mid"]).pack(padx=12, pady=(4, 0), anchor="w")
         pc_test_row = ctk.CTkFrame(sf, fg_color="transparent")

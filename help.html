@@ -175,7 +175,7 @@
 
 <table>
   <tr><th>Zone</th><th>Location</th><th>Contents</th></tr>
-  <tr><td><strong>Header</strong></td><td>Top, full width</td><td>Broadcast controls — ON AIR, Show Line and Prankcast badges, live timer, GO LIVE, call timer, level meters, MUTE MIC / PAUSE / STOP / MIDI, mic panel, tape recorder, Now Playing</td></tr>
+  <tr><td><strong>Header</strong></td><td>Top, full width</td><td>Broadcast controls — ON AIR badge (with Prankcast and show-line status), live timer, GO LIVE, call timer, level meters, MUTE MIC / PAUSE / STOP / MIDI, mic panel, tape recorder, Now Playing</td></tr>
   <tr><td><strong>Soundboard</strong></td><td>Left, fills remaining space</td><td>Bank tabs, pinned buttons, main sound grid, BOARD volume fader, search</td></tr>
   <tr><td><strong>Right Panel</strong></td><td>Right column, fixed width</td><td>Five tabs — Pre-Show Checklist, Show (Tools / Session Log), Bits (Bits Board / Countdown / Stopwatch), Mixer (Dual Deck player + Mic Processing), Chat (docked Prankcast chat)</td></tr>
   <tr><td><strong>Bottom Strip</strong></td><td>Bottom, full width</td><td>Notes tabs, Quick Copy snippets</td></tr>
@@ -193,7 +193,7 @@
 
 <div class="grid">
   <div class="card"><div class="icon">💬</div><h4>Live Chat in the Session Log</h4><p>With your Prankcast API token, live chat is logged next to your calls and sound cues while you're on air. See <a href="#settings-integrations">Settings — Integrations</a>.</p></div>
-  <div class="card"><div class="icon">🟢</div><h4>Prankcast Live Badge</h4><p>A header badge shows whether Prankcast actually has you on air, with your live listener count — and warns you if your stream isn't reaching it.</p></div>
+  <div class="card"><div class="icon">🟢</div><h4>Prankcast Live Check</h4><p>The ON AIR badge now shows whether Prankcast actually has you on air, with your live listener count — and warns you if your stream isn't reaching it.</p></div>
   <div class="card"><div class="icon">🪟</div><h4>Window Remembers Its Place</h4><p>The app reopens exactly where and how you left it — size, position, maximized — and always fits on screen.</p></div>
   <div class="card"><div class="icon">🔇</div><h4>Docked Chat Stays Silent</h4><p>The chat tab's player is kept muted so your own stream can never leak back into the broadcast. Video shows still play the picture, silently.</p></div>
   <div class="card"><div class="icon">👤</div><h4>Prankcast Username Setting</h4><p>Set your Prankcast name once in <strong>Settings → Show</strong> — chat, the live badge and chat logging all use it.</p></div>
@@ -210,13 +210,14 @@
 <p>The header is your broadcast console — everything you need to run a live show without touching anything else. From left to right:</p>
 
 <h3>ON AIR Badge</h3>
-<p>Shows <strong>● OFF AIR</strong> when idle and <strong>● ON AIR</strong> (red) when live. During stream connection it shows <strong>● CONNECTING</strong> (amber).</p>
-
-<h3>Show Line Badge</h3>
-<p>Only matters if you use <a href="#settings-integrations">VoIP.ms show-line routing</a>. Shows <strong>Show Line: LIVE</strong> when your call-in number is routed to your calling queue, <strong>IVR</strong> when it's back on the off-air menu, and <strong>ERROR</strong> if the last switch failed.</p>
-
-<h3>Prankcast Badge</h3>
-<p>What Prankcast itself reports: green with your live listener count when Prankcast has you on air. If the app has been live for a minute but Prankcast still shows you off air, it turns red — check your stream. Needs your <a href="#settings-integrations">Prankcast username</a>; can be turned off in Settings → Integrations.</p>
+<p>One badge tells you whether you're really live. The top line is the app: <strong>● OFF AIR</strong>, <strong>● CONNECTING</strong> (amber) or <strong>● ON AIR</strong> (red).</p>
+<p>The small line underneath shows what Prankcast itself reports, once your <a href="#settings-show">Prankcast username</a> is set:</p>
+<ul>
+  <li><strong>Prankcast ✓ 12🎧</strong> (green) — Prankcast has you on air, with your live listener count.</li>
+  <li><strong>Prankcast ✗ NOT LIVE</strong> (red) — you've been live in the app for a minute but Prankcast isn't showing it. Check your stream.</li>
+  <li><strong>Prankcast ?</strong> (amber) — couldn't reach Prankcast to check.</li>
+</ul>
+<p>If you use <a href="#settings-integrations">VoIP.ms show-line routing</a>, the same line also shows <strong>Line: Queue</strong> (taking calls), <strong>Line: IVR</strong> (off-air menu) or <strong>Line ERROR</strong>. The Prankcast check can be turned off in Settings → Integrations.</p>
 
 <h3>Live Timer &amp; GO LIVE</h3>
 <p>The timer shows elapsed show time in <code>HH:MM:SS</code>. It starts when the stream confirms connected — not when you press GO LIVE — so it matches the Prankcast recording. See <a href="#golive">Go Live Flow</a>.</p>
@@ -731,12 +732,12 @@
 <p>Paste your token from Prankcast → Settings → Developers → <strong>API token</strong> (click Copy there), then click <strong>Test connection</strong> — you want <em>Status ✓</em> and <em>Chat ✓</em>. Also set your Prankcast username in Settings → Show. Two switches:</p>
 <ul>
   <li><strong>Log live chat into the session log</strong> — from GO LIVE to END LIVE, every chat message lands in the session log as <code>💬 name: message</code> (bots marked 🤖), within a few seconds. Chat lines are saved with the session text but kept out of the Audition/Audacity marker export so a busy chat doesn't bury your call markers. END LIVE adds a count of messages logged. Needs the token.</li>
-  <li><strong>Prankcast live badge</strong> — a header badge showing what Prankcast itself reports: green with your live listener count when you're on air. If you're live in the app but Prankcast still shows you off air after a minute, it turns red and warns you to check the stream. Works without a token; with the token it updates faster.</li>
+  <li><strong>Show Prankcast live status on the ON AIR badge</strong> — a second line on the ON AIR badge showing what Prankcast itself reports: green with your live listener count when you're on air. If you're live in the app but Prankcast still shows you off air after a minute, it turns red to warn you to check the stream. Works without a token; with the token it updates faster.</li>
 </ul>
 <p>Your token lets anyone read and post in your chat, so keep it private. It's stored in <code>config.json</code> alongside your other settings.</p>
 
 <h3>VoIP.ms Show Line Routing</h3>
-<p>If your call-in number is on VoIP.ms, the app can switch its routing for you: to your Calling Queue when you press GO LIVE, back to your IVR at END LIVE. Enter your VoIP.ms API username (account email) and API password, the show line DID, and the two routing values in VoIP.ms format — e.g. <code>queue:7</code> for live and <code>ivr:3</code> for offline. The <a href="#header">Show Line badge</a> shows the result. API access has to be turned on in your VoIP.ms account first.</p>
+<p>If your call-in number is on VoIP.ms, the app can switch its routing for you: to your Calling Queue when you press GO LIVE, back to your IVR at END LIVE. Enter your VoIP.ms API username (account email) and API password, the show line DID, and the two routing values in VoIP.ms format — e.g. <code>queue:7</code> for live and <code>ivr:3</code> for offline. The <a href="#header">ON AIR badge</a> shows the result. API access has to be turned on in your VoIP.ms account first.</p>
 
 <h3>MicroSIP Call Logging</h3>
 <p>Click <strong>Launch MicroSIP Setup Wizard</strong> to auto-configure MicroSIP. See <a href="#microsip">MicroSIP Wizard</a> below.</p>
