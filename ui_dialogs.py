@@ -3951,6 +3951,20 @@ class SettingsWindow(ctk.CTkToplevel):
                      font=ctk.CTkFont("Segoe UI", 11),
                      text_color=C["text_dim"]).pack(pady=4)
 
+        # Update check
+        self._upd_var = ctk.BooleanVar(
+            value=self.cfg.config.get("check_for_updates", True))
+        ctk.CTkCheckBox(p, text="Tell me when a new version is out",
+                        variable=self._upd_var,
+                        fg_color=C["blue_mid"]).pack(pady=(2, 0))
+        ctk.CTkButton(
+            p, text="🔄  Check for updates now", fg_color=C["surface"],
+            width=200, command=self._check_updates_now).pack(pady=(4, 0))
+        self._upd_lbl = ctk.CTkLabel(p, text="",
+                                     font=ctk.CTkFont("Segoe UI", 11),
+                                     text_color=C["text_dim"])
+        self._upd_lbl.pack()
+
         # Help guide
         help_row = ctk.CTkFrame(p, fg_color="transparent")
         help_row.pack(pady=8)
@@ -3981,6 +3995,37 @@ class SettingsWindow(ctk.CTkToplevel):
                       fg_color=C["surface"],
                       command=lambda: os.startfile(str(DATA_DIR))
                       ).pack(side="left", padx=4)
+
+    def _check_updates_now(self):
+        import threading
+        import update_check
+        self._upd_lbl.configure(text="Checking…", text_color=C["text_dim"])
+
+        def _work():
+            res = update_check.fetch_latest()
+
+            def _done():
+                try:
+                    if not res["ok"]:
+                        self._upd_lbl.configure(
+                            text="Couldn't reach GitHub — try again later",
+                            text_color=C["amber"])
+                    elif update_check.is_newer(res["version"], VERSION):
+                        self._upd_lbl.configure(
+                            text=f"{res['version']} is out — opening the download page",
+                            text_color=C["green"])
+                        webbrowser.open(res["url"])
+                    else:
+                        self._upd_lbl.configure(
+                            text=f"You're up to date (v{VERSION})",
+                            text_color=C["green"])
+                except Exception:
+                    pass   # Settings was closed meanwhile
+            try:
+                self.after(0, _done)
+            except Exception:
+                pass
+        threading.Thread(target=_work, daemon=True).start()
 
     def _open_help(self, in_app: bool = True):
         from pathlib import Path
@@ -4083,6 +4128,10 @@ class SettingsWindow(ctk.CTkToplevel):
             pass
         c["title_template"] = self._title_tmpl.get().strip()
         c["prankcast_url"]  = self._pc_url.get().strip()
+        try:
+            c["check_for_updates"] = bool(self._upd_var.get())
+        except Exception:
+            pass
         _pc_user = self._pc_user.get().strip().lstrip("@").strip("/")
         c["prankcast_username"] = _pc_user
         # Fill in the show URL from the username if it's still blank/generic

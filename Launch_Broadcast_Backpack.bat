@@ -1,6 +1,6 @@
 @echo off
-title Broadcast Backpack v6.3.0
-echo Starting Broadcast Backpack v6.3.0...
+title Broadcast Backpack v6.3.1
+echo Starting Broadcast Backpack v6.3.1...
 cd /d "%~dp0"
 rem Prefer the Python launcher (finds Python 3 even if it isn't on PATH),
 rem fall back to plain "python".

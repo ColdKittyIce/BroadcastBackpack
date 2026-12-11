@@ -28,6 +28,7 @@ from voipms  import VoipMsClient
 from streaming import StreamEngine, StreamState
 from analytics import AnalyticsManager
 from prankcast_api import StatusPoller, ChatPoller
+import update_check
 
 # ── DnD ───────────────────────────────────────────────────────────
 try:
@@ -100,6 +101,8 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         # start it shortly after launch (after the window/toast exist)
         # rather than blocking startup on it.
         self.after(2000, self._maybe_autostart_mic_processing)
+        # Quietly ask GitHub whether a newer release exists
+        self.after(8000, self._check_for_updates)
 
         # ── Network ───────────────────────────────────────────────
         self.net      = NetworkMonitor(STREAM_HOST, STREAM_PORT)
@@ -1983,6 +1986,23 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
     # ── Close ────────────────────────────────────────────────────
 
     # ── Mic processing (compressor chain) ───────────────────────────
+
+    def _check_for_updates(self):
+        """Background check for a newer GitHub release; shows a toast
+        with a Download button if there is one. Never blocks or nags."""
+        if not self.cfg.config.get("check_for_updates", True):
+            return
+
+        def _found(version, url):
+            def _show():
+                import webbrowser
+                self.toast.show(
+                    f"{APP_NAME} {version} is available "
+                    f"(you have v{VERSION}).",
+                    "info", "Download", lambda: webbrowser.open(url))
+            self.after(0, _show)
+
+        update_check.check_async(VERSION, _found)
 
     def _maybe_autostart_mic_processing(self):
         if self.cfg.config.get("mic_processing", {}).get("enabled", False):

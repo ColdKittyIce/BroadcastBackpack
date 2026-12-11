@@ -24,8 +24,12 @@ Prefer to run from source, or want to adapt the code? See [Run from Source](#run
 
 ## What's new in v6.3
 
+- **Update notices (6.3.1)** — the app tells you when a new version is out, with a Download button; turn it off or check by hand in Settings → About
+- **Formatted in-app help (6.3.1)** — the built-in Help Guide now has headings, lists, tables and a contents sidebar, and is fully up to date
+- **One ON AIR badge (6.3.1)** — app, Prankcast and show-line status in a single badge, so the recorder's effect buttons fit again
+- **Prankcast username setting (6.3.1)** — set it once in Settings → Show
 - **Live chat in the session log** — paste your Prankcast API token (Settings → Integrations) and every chat message during your show lands in the session log next to your calls and sound cues, saved with the session text
-- **Prankcast live badge** — a header badge shows whether Prankcast itself has you on air, with your live listener count, and warns you if your stream isn't reaching Prankcast
+- **Prankcast live check** — the ON AIR badge shows whether Prankcast itself has you on air, with your live listener count, and warns you if your stream isn't reaching Prankcast
 - **Docked chat fixes** — the Chat tab shows up on the first click, and its player stays muted so your own stream can't leak back into the broadcast (video still plays, silently)
 - **Window remembers its place** — reopens at the same size and position (or maximized), always fitted to the screen
 - **Simpler MicroSIP setup** — the app folder can have spaces in its path now; the call hook is kept in your data folder automatically

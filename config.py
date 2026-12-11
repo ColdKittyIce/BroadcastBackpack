@@ -11,7 +11,7 @@ from datetime import datetime
 log = logging.getLogger("icecat.config")
 
 # ── Version ──────────────────────────────────────────────────────
-VERSION       = "6.3.0"
+VERSION       = "6.3.1"
 APP_NAME      = "Broadcast Backpack"
 SHOW_NAME     = "My Show"
 PRANKCAST_URL = "https://prankcast.com"
@@ -302,6 +302,9 @@ DEFAULT_CONFIG = {
     "recordings_folder":    str(RECORDING_DIR),
     "fade_duration":        3.0,
     "log_audio_min_secs":   30,
+
+    # Tell the user when a newer release is on GitHub (one request at launch)
+    "check_for_updates":    True,
 
     # Autosave
     "autosave_interval":    5,
