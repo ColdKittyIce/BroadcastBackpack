@@ -64,6 +64,7 @@ a = Analysis(
         "ui_dialogs",
         "ui_exp_features",
         "ui_header",
+        "ui_help",
         "ui_midi_learn",
         "ui_right_panel",
         "ui_soundboard",

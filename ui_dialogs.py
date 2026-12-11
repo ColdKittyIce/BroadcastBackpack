@@ -1472,6 +1472,18 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
             fill="x", padx=12, pady=(16, 4))
 
+        self._lbl(sf, "Prankcast Username:", bold=True)
+        ctk.CTkLabel(sf,
+                     text="Your Prankcast name (the part after prankcast.com/). "
+                          "Used for the chat tab, live badge and chat log.",
+                     font=ctk.CTkFont("Segoe UI", 11),
+                     text_color=C["text_dim"], justify="left"
+                     ).pack(padx=12, anchor="w")
+        self._pc_user = ctk.StringVar(
+            value=self.cfg.config.get("prankcast_username", ""))
+        ctk.CTkEntry(sf, textvariable=self._pc_user,
+                     width=250).pack(padx=12, anchor="w")
+
         self._lbl(sf, "Prankcast URL:", bold=True)
         self._pc_url = ctk.StringVar(
             value=self.cfg.config.get("prankcast_url", PRANKCAST_URL))
@@ -3713,7 +3725,11 @@ class SettingsWindow(ctk.CTkToplevel):
         import threading
         from prankcast_api import fetch_status, fetch_chat
         token  = self._pc_token.get().strip()
-        handle = (self.cfg.config.get("prankcast_username", "") or "").strip()
+        try:
+            handle = self._pc_user.get().strip().lstrip("@").strip("/")
+        except Exception:
+            handle = ""
+        handle = handle or (self.cfg.config.get("prankcast_username", "") or "").strip()
         if not handle:
             self._pc_test_lbl.configure(
                 text="Set your Prankcast username in the Show tab first",
@@ -3930,7 +3946,8 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(p, text=f"{APP_NAME}  v{VERSION}",
                      font=ctk.CTkFont("Segoe UI", 13, "bold"),
                      text_color=C["amber"]).pack()
-        ctk.CTkLabel(p, text=SHOW_NAME,
+        ctk.CTkLabel(p, text=(self.cfg.config.get("show_name", "")
+                              or SHOW_NAME),
                      font=ctk.CTkFont("Segoe UI", 11),
                      text_color=C["text_dim"]).pack(pady=4)
 
@@ -3951,7 +3968,9 @@ class SettingsWindow(ctk.CTkToplevel):
 
         ctk.CTkButton(p, text="🎙  Prankcast Profile",
                       fg_color=C["surface"],
-                      command=lambda: webbrowser.open(PRANKCAST_URL)
+                      command=lambda: webbrowser.open(
+                          self.cfg.config.get("prankcast_url", "")
+                          or PRANKCAST_URL)
                       ).pack(pady=4)
         row = ctk.CTkFrame(p, fg_color="transparent")
         row.pack(pady=4)
@@ -3973,77 +3992,9 @@ class SettingsWindow(ctk.CTkToplevel):
         if not in_app:
             webbrowser.open(html_path.as_uri())
             return
-        # ── In-app viewer ──────────────────────────────────────
-        win = ctk.CTkToplevel(self)
-        win.title("Broadcast Backpack — Help Guide")
-        win.geometry("1020x720")
-        win.configure(fg_color="#ffffff")
-        win.grab_set()
-
-        # Toolbar
-        tb = ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
-        tb.pack(fill="x")
-        ctk.CTkLabel(tb, text="📖  Broadcast Backpack — Help Guide",
-                     font=ctk.CTkFont("Segoe UI", 12, "bold"),
-                     text_color="#1f2937"
-                     ).pack(side="left", padx=12, pady=8)
-        ctk.CTkButton(
-            tb, text="🌐 Open in Browser",
-            fg_color="#1a73e8", hover_color="#1557b0",
-            text_color="white", height=30,
-            font=ctk.CTkFont("Segoe UI", 11),
-            command=lambda: webbrowser.open(html_path.as_uri())
-        ).pack(side="right", padx=12, pady=6)
-
-        # Try embedded browser (Windows WebView2 via pywebview)
-        loaded = False
-        try:
-            import webview  # type: ignore
-            # pywebview needs its own window — fall through to text viewer
-        except ImportError:
-            pass
-
-        if not loaded:
-            # Fallback: styled scrollable text viewer
-            import tkinter as _tk
-            import html as _html
-            import re as _re
-            container = ctk.CTkScrollableFrame(
-                win, fg_color="#ffffff")
-            container.pack(fill="both", expand=True,
-                           padx=0, pady=0)
-
-            raw = html_path.read_text(encoding="utf-8")
-            # Strip tags for plain-text display
-            text = _re.sub(r"<style[^>]*>.*?</style>",
-                           "", raw, flags=_re.S)
-            text = _re.sub(r"<script[^>]*>.*?</script>",
-                           "", text, flags=_re.S)
-            text = _re.sub(r"<br\s*/?>|</p>|</li>|</tr>|</h[1-6]>",
-                           "\n", text)
-            text = _re.sub(r"<[^>]+>", "", text)
-            text = _re.sub(r"\n{3,}", "\n\n", text)
-            text = _html.unescape(text).strip()
-
-            txt = _tk.Text(
-                container, wrap="word",
-                font=("Segoe UI", 12),
-                bg="#ffffff", fg="#1f2937",
-                relief="flat", bd=0,
-                padx=40, pady=20,
-                spacing1=2, spacing3=4)
-            txt.pack(fill="both", expand=True)
-            txt.insert("1.0", text)
-            txt.configure(state="disabled")
-
-            ctk.CTkLabel(
-                win,
-                text="Tip: Click \"Open in Browser\" above for the full "
-                     "styled guide with diagrams and navigation.",
-                font=ctk.CTkFont("Segoe UI", 11),
-                text_color="#6b7280",
-                fg_color="#f9fafb"
-            ).pack(fill="x", pady=(0, 0))
+        # ── In-app viewer (shared renderer in ui_help.py) ─────
+        from ui_help import open_help_window
+        open_help_window(self, modal=True)
 
     def _backup(self):
         p = self.cfg.backup()
@@ -4132,6 +4083,12 @@ class SettingsWindow(ctk.CTkToplevel):
             pass
         c["title_template"] = self._title_tmpl.get().strip()
         c["prankcast_url"]  = self._pc_url.get().strip()
+        _pc_user = self._pc_user.get().strip().lstrip("@").strip("/")
+        c["prankcast_username"] = _pc_user
+        # Fill in the show URL from the username if it's still blank/generic
+        if _pc_user and c["prankcast_url"].rstrip("/") in (
+                "", "https://prankcast.com", "http://prankcast.com"):
+            c["prankcast_url"] = f"https://prankcast.com/{_pc_user}"
         tabs = [t.strip() for t in self._note_tabs.get().split(",") if t.strip()]
         if tabs:
             c["note_tabs"] = tabs

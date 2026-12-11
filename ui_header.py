@@ -2041,64 +2041,8 @@ class MenuBarFrame(ctk.CTkFrame):
 
     def _open_help_inapp(self):
         try:
-            from ui_dialogs import SettingsWindow
-            # Reuse the same _open_help logic from SettingsWindow
-            from pathlib import Path
-            import webbrowser as _wb
-            import tkinter as _tk
-            import html as _html
-            import re as _re
-            import customtkinter as _ctk
-            html_path = Path(__file__).parent / "help.html"
-            if not html_path.exists():
-                from tkinter import messagebox
-                messagebox.showerror("Help Not Found",
-                    f"help.html not found at:\n{html_path}")
-                return
-            win = _ctk.CTkToplevel(self)
-            win.title("Broadcast Backpack — Help Guide")
-            win.geometry("1020x720")
-            win.configure(fg_color="#ffffff")
-            win.lift()
-            win.focus_force()
-            tb = _ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
-            tb.pack(fill="x")
-            _ctk.CTkLabel(tb,
-                text="📖  Broadcast Backpack — Help Guide",
-                font=_ctk.CTkFont("Segoe UI", 12, "bold"),
-                text_color="#1f2937"
-            ).pack(side="left", padx=12, pady=8)
-            _ctk.CTkButton(
-                tb, text="🌐 Open in Browser",
-                fg_color="#1a73e8", hover_color="#1557b0",
-                text_color="white", height=30,
-                font=_ctk.CTkFont("Segoe UI", 11),
-                command=lambda: _wb.open(html_path.as_uri())
-            ).pack(side="right", padx=12, pady=6)
-            raw  = html_path.read_text(encoding="utf-8")
-            text = _re.sub(r"<style[^>]*>.*?</style>", "", raw, flags=_re.S)
-            text = _re.sub(r"<script[^>]*>.*?</script>", "", text, flags=_re.S)
-            text = _re.sub(r"<br\s*/?>|</p>|</li>|</tr>|</h[1-6]>", "\n", text)
-            text = _re.sub(r"<[^>]+>", "", text)
-            text = _re.sub(r"\n{3,}", "\n\n", text)
-            text = _html.unescape(text).strip()
-            container = _ctk.CTkScrollableFrame(win, fg_color="#ffffff")
-            container.pack(fill="both", expand=True)
-            txt = _tk.Text(container, wrap="word",
-                font=("Segoe UI", 12),
-                bg="#ffffff", fg="#1f2937",
-                relief="flat", bd=0,
-                padx=40, pady=20,
-                spacing1=2, spacing3=4)
-            txt.pack(fill="both", expand=True)
-            txt.insert("1.0", text)
-            txt.configure(state="disabled")
-            _ctk.CTkLabel(win,
-                text='Tip: Click "Open in Browser" for the full styled guide with diagrams.',
-                font=_ctk.CTkFont("Segoe UI", 11),
-                text_color="#6b7280",
-                fg_color="#f9fafb"
-            ).pack(fill="x")
+            from ui_help import open_help_window
+            open_help_window(self)
         except Exception as e:
             log.warning(f"Help open error: {e}")
 

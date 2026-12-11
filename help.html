@@ -102,7 +102,7 @@
   <div class="section-label">Show Management</div>
   <a href="#preshow">Pre-Show Checklist</a>
   <a href="#sessionlog">Session Log</a>
-  <a href="#bits">Bits Board</a>
+  <a href="#bits">Bits &amp; Timers</a>
   <a href="#notes">Notes</a>
   <a href="#markers">Marker Export</a>
   <a href="#analytics">Show Analytics</a>
@@ -110,8 +110,10 @@
   <a href="#settings-streaming">Streaming</a>
   <a href="#settings-audio">Audio</a>
   <a href="#settings-soundboard">Soundboard</a>
+  <a href="#settings-show">Show</a>
   <a href="#settings-integrations">Integrations</a>
   <a href="#microsip">MicroSIP Wizard</a>
+  <a href="#settings-other">Other Tabs</a>
   <div class="section-label">Reference</div>
   <a href="#shortcuts">Keyboard Shortcuts</a>
   <a href="#tips">Tips &amp; Tricks</a>
@@ -139,8 +141,12 @@
     <p>If you downloaded the packaged release, double-click <code>Broadcast_Backpack.exe</code>. Running from source? Double-click <code>Launch_Broadcast_Backpack.bat</code> or run <code>python main.py</code>.</p>
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
+    <h3>Fill in your show details</h3>
+    <p>Open <strong>Settings → Show</strong> (<kbd>Ctrl</kbd>+<kbd>,</kbd>) and enter your <strong>Show Name</strong> and <strong>Prankcast Username</strong> (the part after <code>prankcast.com/</code>). The username drives the chat tab, the live badge and chat logging.</p>
+  </div></div>
+  <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Set your audio devices</h3>
-    <p>Go to <strong>Settings → Audio</strong> and select your output device (e.g. Voicemeeter virtual input) and mic input device.</p>
+    <p>Go to <strong>Settings → Audio</strong>, pick whether you use Voicemeeter (or a similar virtual mixer) or route directly, then choose your output device and mic input device.</p>
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Assign sounds to the soundboard</h3>
@@ -148,7 +154,11 @@
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Configure streaming (optional)</h3>
-    <p>Go to <strong>Settings → Streaming</strong> and enter your Icecast credentials. The app streams directly to Prankcast.</p>
+    <p>Go to <strong>Settings → Streaming</strong> and enter your Icecast credentials from Prankcast. The app streams directly to Prankcast — no OBS needed for audio. See <a href="#streaming">Streaming</a>.</p>
+  </div></div>
+  <div class="step"><div class="step-num"></div><div class="step-body">
+    <h3>Connect the Prankcast API (optional)</h3>
+    <p>Paste your Prankcast API token into <strong>Settings → Integrations → Prankcast API</strong> and click <strong>Test connection</strong>. This turns on live chat logging and a faster live badge. See <a href="#settings-integrations">Prankcast API</a>.</p>
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Hit GO LIVE</h3>
@@ -161,13 +171,13 @@
 <!-- ══════════════════════════════════════════ -->
 <h2 id="overview">🗺️ Interface Overview</h2>
 
-<p>The companion is split into four zones:</p>
+<p>The app is split into four zones:</p>
 
 <table>
   <tr><th>Zone</th><th>Location</th><th>Contents</th></tr>
-  <tr><td><strong>Header</strong></td><td>Top, full width</td><td>Broadcast controls — ON AIR, live timer, GO LIVE, call timer, countdown, MUTE, PANIC, mic panel, tape recorder</td></tr>
-  <tr><td><strong>Soundboard</strong></td><td>Left, fills remaining space</td><td>Bank tabs, pinned buttons, main sound grid, BOARD volume fader</td></tr>
-  <tr><td><strong>Right Panel</strong></td><td>Right column, fixed width</td><td>Five tabs — Pre-Show Checklist, Show (Tools / Session Log), Bits (Bits Board / Countdown / Stopwatch), Mixer (Dual Deck player), Chat (docked Prankcast chat)</td></tr>
+  <tr><td><strong>Header</strong></td><td>Top, full width</td><td>Broadcast controls — ON AIR, Show Line and Prankcast badges, live timer, GO LIVE, call timer, level meters, MUTE MIC / PAUSE / STOP / MIDI, mic panel, tape recorder, Now Playing</td></tr>
+  <tr><td><strong>Soundboard</strong></td><td>Left, fills remaining space</td><td>Bank tabs, pinned buttons, main sound grid, BOARD volume fader, search</td></tr>
+  <tr><td><strong>Right Panel</strong></td><td>Right column, fixed width</td><td>Five tabs — Pre-Show Checklist, Show (Tools / Session Log), Bits (Bits Board / Countdown / Stopwatch), Mixer (Dual Deck player + Mic Processing), Chat (docked Prankcast chat)</td></tr>
   <tr><td><strong>Bottom Strip</strong></td><td>Bottom, full width</td><td>Notes tabs, Quick Copy snippets</td></tr>
 </table>
 
@@ -179,49 +189,61 @@
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="whats-new">✨ What's New <span class="new-tag">NEW</span></h2>
+<h2 id="whats-new">✨ What's New in v6.3</h2>
 
 <div class="grid">
   <div class="card"><div class="icon">💬</div><h4>Live Chat in the Session Log</h4><p>With your Prankcast API token, live chat is logged next to your calls and sound cues while you're on air. See <a href="#settings-integrations">Settings — Integrations</a>.</p></div>
   <div class="card"><div class="icon">🟢</div><h4>Prankcast Live Badge</h4><p>A header badge shows whether Prankcast actually has you on air, with your live listener count — and warns you if your stream isn't reaching it.</p></div>
   <div class="card"><div class="icon">🪟</div><h4>Window Remembers Its Place</h4><p>The app reopens exactly where and how you left it — size, position, maximized — and always fits on screen.</p></div>
   <div class="card"><div class="icon">🔇</div><h4>Docked Chat Stays Silent</h4><p>The chat tab's player is kept muted so your own stream can never leak back into the broadcast. Video shows still play the picture, silently.</p></div>
-  <div class="card"><div class="icon">🎚️</div><h4>Dual Deck Mixer</h4><p>Replaced the old single music queue with a full twin-deck player — independent transport per deck, crossfader with Auto-Crossfade, and Auto DJ. See <a href="#mixer">Dual Deck Mixer</a>.</p></div>
-  <div class="card"><div class="icon">💾</div><h4>Queue Persists Across Restarts</h4><p>The shared playlist autosaves periodically and restores automatically if the app closes unexpectedly or gets restarted mid-show.</p></div>
-  <div class="card"><div class="icon">💬</div><h4>Prankcast Chat, Built In</h4><p>Live chat now shows inside the app — either docked as its own tab, or as a small pinned window you can drag to a second monitor. See <a href="#streammode">Streaming Mode &amp; Chat</a>.</p></div>
-  <div class="card"><div class="icon">🙈</div><h4>Streaming Mode</h4><p>One toggle blocks caller phone numbers out of the on-screen session log — for when you're sharing your window on a video stream. The saved log always keeps the real number.</p></div>
-  <div class="card"><div class="icon">🎹</div><h4>MIDI Controller Support</h4><p>Full button mapping for MIDI controllers like the Akai APC Mini MK2 — brightness, blink, and color per button, with a MIDI Learn mode for quick assignment.</p></div>
-  <div class="card"><div class="icon">📻</div><h4>Mini Mode, Redesigned</h4><p>Rebuilt around the dual-deck system — both decks get their own compact transport, side by side, instead of the old single now-playing bar.</p></div>
-  <div class="card"><div class="icon">🎛️</div><h4>Rebuilt Mic Processing</h4><p>A real Gate → Compressor → Limiter chain with presets, a live gain-reduction meter, and a Quick Test mode to A/B raw vs. processed audio without touching Voicemeeter.</p></div>
+  <div class="card"><div class="icon">👤</div><h4>Prankcast Username Setting</h4><p>Set your Prankcast name once in <strong>Settings → Show</strong> — chat, the live badge and chat logging all use it.</p></div>
+  <div class="card"><div class="icon">📞</div><h4>MicroSIP Works From Any Folder</h4><p>The call hook is kept in your data folder automatically, so the app folder can have spaces in its path.</p></div>
 </div>
+
+<p>Also in recent versions: the <a href="#mixer">Dual Deck Mixer</a> with Auto DJ, built-in <a href="#streammode">Prankcast chat</a>, Streaming Mode number masking, <a href="#midi">MIDI controller</a> support, <a href="#mic">Mic Processing</a>, VoIP.ms <a href="#settings-integrations">show-line routing</a>, and a local <a href="#settings-streaming">backup recording</a> of every stream.</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
 <h2 id="header">📻 Header Controls</h2>
 
-<p>The header is your broadcast console — everything you need to run a live show without touching anything else.</p>
+<p>The header is your broadcast console — everything you need to run a live show without touching anything else. From left to right:</p>
 
 <h3>ON AIR Badge</h3>
 <p>Shows <strong>● OFF AIR</strong> when idle and <strong>● ON AIR</strong> (red) when live. During stream connection it shows <strong>● CONNECTING</strong> (amber).</p>
 
-<h3>CALL Badge</h3>
-<p>Invisible when no call is running. When a call is active it appears in amber showing the running call duration — <code>CALL  02:47</code>. This badge is driven by the Start/End Call buttons in the session log.</p>
+<h3>Show Line Badge</h3>
+<p>Only matters if you use <a href="#settings-integrations">VoIP.ms show-line routing</a>. Shows <strong>Show Line: LIVE</strong> when your call-in number is routed to your calling queue, <strong>IVR</strong> when it's back on the off-air menu, and <strong>ERROR</strong> if the last switch failed.</p>
 
-<h3>Live Timer</h3>
-<p>Shows elapsed show time in <code>HH:MM:SS</code> format. The timer starts when the stream confirms connected — not when you press GO LIVE — so it always matches the Prankcast recording.</p>
+<h3>Prankcast Badge</h3>
+<p>What Prankcast itself reports: green with your live listener count when Prankcast has you on air. If the app has been live for a minute but Prankcast still shows you off air, it turns red — check your stream. Needs your <a href="#settings-integrations">Prankcast username</a>; can be turned off in Settings → Integrations.</p>
 
-<h3>Countdown</h3>
-<p>Type a time in <code>MM:SS</code> format and press <strong>▶</strong> to start. Use the preset buttons (<strong>5m</strong>, <strong>10m</strong>) for common durations. Press <strong>⏹</strong> to stop and reset the countdown at any time. The display turns red when under 30 seconds.</p>
+<h3>Live Timer &amp; GO LIVE</h3>
+<p>The timer shows elapsed show time in <code>HH:MM:SS</code>. It starts when the stream confirms connected — not when you press GO LIVE — so it matches the Prankcast recording. See <a href="#golive">Go Live Flow</a>.</p>
 
-<h3>MUTE / PANIC</h3>
-<p>These are stacked vertically to save horizontal space. <strong>MUTE</strong> toggles your mic input. <strong>PANIC</strong> stops all audio immediately — soundboard, queue, and recorder. Both can be customised with right-click → Customize.</p>
+<h3>CALL Timer</h3>
+<p>Shows the running call duration while a call is active, driven by the Start/End Call buttons in the session log or by MicroSIP auto-logging.</p>
+
+<h3>Level Meters</h3>
+<p>Four small bars — <strong>MIC</strong>, <strong>BOARD</strong>, <strong>QUEUE</strong> (the decks) and <strong>BCAST</strong> (what's going to the stream) — so you can see every source at a glance.</p>
+
+<h3>MUTE MIC / PAUSE / STOP / MIDI</h3>
+<ul>
+  <li><strong>🎙 MUTE MIC</strong> — mutes and unmutes your mic.</li>
+  <li><strong>⏸ PAUSE</strong> — pauses everything playing (soundboard and both decks); press again to resume where it left off.</li>
+  <li><strong>⏹ STOP</strong> — hard-stops the soundboard and both decks.</li>
+  <li><strong>🎹 MIDI</strong> — toggles MIDI Learn mode. See <a href="#midi">MIDI Controller</a>.</li>
+</ul>
+<p>Right-click MUTE MIC, PAUSE or STOP to change its colour. The <strong>Panic</strong> hotkey (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) stops all audio including the recorder, flashes the header red and logs 🚨 PANIC.</p>
 
 <h3>Mic Panel</h3>
-<p>The mic panel sits between PANIC and the tape recorder. It contains the VU meter, gain slider, LIVE/MUTED toggle, and Duck button. See <a href="#mic">Mic Controls</a> for full detail.</p>
+<p>VU meter, GAIN slider, and the PTT DUCK / LOCK DUCK / COUGH buttons. See <a href="#mic">Mic Controls</a>.</p>
 
 <h3>Tape Recorder</h3>
-<p>The recorder takes up the right end of the header. Record, play back, and apply FX to recordings. See <a href="#recorder">Tape Recorder</a> for full detail.</p>
+<p>Record, play back, and apply FX to quick recordings. See <a href="#recorder">Tape Recorder</a>.</p>
+
+<h3>Now Playing</h3>
+<p>The right end shows what's on Deck A and Deck B with elapsed / total time, plus compact transport buttons for each deck.</p>
 
 <hr class="divider">
 
@@ -250,7 +272,14 @@
   If streaming is not configured, GO LIVE starts the show immediately with no connecting phase. Configure streaming in <strong>Settings → Streaming</strong> to enable the two-phase flow.
 </div>
 
-<p>To end the show, press <strong>END LIVE</strong>. The post-show dialog opens automatically, prompting you to write your episode title, description, and export markers.</p>
+<p>To end the show, press <strong>END LIVE</strong>. The <strong>Post Your Show</strong> dialog opens automatically with the show length, episode number, a title from your template, a description box and the session log. Its buttons:</p>
+<ul>
+  <li><strong>📋 Copy</strong> — copy the title and description to paste into Prankcast</li>
+  <li><strong>🌐 Prankcast</strong> — open your Prankcast page</li>
+  <li><strong>🎙️ Markers</strong> — open <a href="#markers">Marker Export</a></li>
+  <li><strong>📦 Archive</strong> — bundle the session log, notes, recordings and markers into a dated folder</li>
+  <li><strong>✓ Done</strong> — save and bump the episode number</li>
+</ul>
 
 <hr class="divider">
 
@@ -266,14 +295,14 @@
 <p>These buttons work with any phone or VoIP client — just click Start Call when someone picks up and End Call when you hang up. The session log and marker export use these events automatically.</p>
 
 <h3>MicroSIP Auto-Logging</h3>
-<p>If you use MicroSIP, call events can be logged automatically without pressing any buttons. Set this up using the <a href="#microsip">MicroSIP Setup Wizard</a> in <strong>Settings → Integrations</strong>. Once configured, MicroSIP fires the hook on every call and the Companion logs it — including the caller ID.</p>
+<p>If you use MicroSIP, call events can be logged automatically without pressing any buttons. Set this up using the <a href="#microsip">MicroSIP Setup Wizard</a> in <strong>Settings → Integrations</strong>. Once configured, MicroSIP fires the hook on every call and the app logs it — including the caller ID.</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="streaming">📡 Streaming <span class="new-tag">NEW</span></h2>
+<h2 id="streaming">📡 Streaming</h2>
 
-<p>The Companion can stream audio directly to your Prankcast broadcast using the Icecast protocol. This requires <code>sounddevice</code> and <code>lameenc</code> to be installed (<code>pip install sounddevice lameenc</code>).</p>
+<p>The app can stream audio directly to your Prankcast broadcast using the Icecast protocol. This uses <code>sounddevice</code> and <code>lameenc</code>, which are included in <code>requirements.txt</code> (and in the packaged release).</p>
 
 <h3>How it works</h3>
 <p>The streaming engine captures audio from a selected input device (typically your Voicemeeter virtual output), encodes it to MP3, and pushes it to the Icecast server via the SOURCE method. Auto-reconnect handles unexpected dropouts.</p>
@@ -283,8 +312,9 @@
   <li>Go to <strong>Settings → Streaming</strong> (the first tab).</li>
   <li>Enter your server host, port, mount point, username, and password. Mount point and password are masked by default — click <strong>Show</strong> to reveal.</li>
   <li>Select your audio input device — typically the Voicemeeter output that carries your full mix.</li>
-  <li>Set your bitrate (128kbps is recommended for Prankcast).</li>
-  <li>Enable <strong>Auto-Reconnect</strong> and set Max Reconnects to handle transient drops.</li>
+  <li>Set your bitrate under Encoding (128kbps is recommended for Prankcast).</li>
+  <li>Enable <strong>Auto-Reconnect</strong> and set Max Attempts to handle transient drops.</li>
+  <li>Optionally turn on <strong>Record Local Backup</strong> so a copy of the stream is saved on your PC.</li>
   <li>Click <strong>Save &amp; Close</strong>.</li>
 </ol>
 
@@ -294,26 +324,26 @@
 </div>
 
 <h3>Stream status</h3>
-<p>The session log shows stream events: <em>Stream connected</em> when live, <em>Stream reconnecting…</em> on dropout, and <em>Stream error — check Tools → Stream Settings</em> if credentials are wrong.</p>
+<p>The session log shows stream events: <em>Stream connected</em> when live, <em>Stream reconnecting…</em> on dropout, and and an error line if the connection fails — check <strong>Settings → Streaming</strong> (also under <strong>Tools → Stream Settings</strong>).</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="streammode">🙈 Streaming Mode &amp; Chat <span class="new-tag">NEW</span></h2>
+<h2 id="streammode">🙈 Streaming Mode &amp; Chat</h2>
 
 <h3>Streaming Mode (number masking)</h3>
-<p>Toggle it from the 🙈/🙉 button in the Session Log bar, or Settings → Streaming → Mask Caller Numbers. When on, caller phone numbers in call log lines show as <code>••••••••••</code> on screen instead of the real number — for when you're sharing your window on a video stream. This only changes what's drawn on screen: the saved session log, exports, and marker export always keep the real number. Flipping the toggle mid-show re-masks (or un-masks) whatever's currently visible immediately.</p>
+<p>Toggle it from the 🙈/🙉 button in the Session Log bar, or Settings → Streaming → Streaming Video Mode → Mask Caller Numbers. When on, caller phone numbers in call log lines show as <code>••••••••••</code> on screen instead of the real number — for when you're sharing your window on a video stream. This only changes what's drawn on screen: the saved session log, exports, and marker export always keep the real number. Flipping the toggle mid-show re-masks (or un-masks) whatever's currently visible immediately.</p>
 
 <h3>Live chat, two ways</h3>
 <p>Both show the same live Prankcast chat page — pick whichever fits how you work:</p>
 <ul>
-  <li><strong>💬 Chat tab</strong> — docked into the right panel alongside Pre-Show/Show/Bits/Mixer. Spawns the first time you click the tab.</li>
+  <li><strong>💬 Chat tab</strong> — docked into the right panel alongside Pre-Show/Show/Bits/Mixer. Spawns the first time you click the tab. Its audio is always muted so your own stream can't feed back into the broadcast; a video stream still shows, silently.</li>
   <li><strong>📺 Chat button</strong> (Show tab) — opens chat as a separate small always-on-top window you can drag to a second monitor. Independent from the docked tab — you can have both open at once.</li>
 </ul>
 <p>Your Prankcast login is remembered separately for each of the two (they're technically separate browser profiles under the hood), so you may need to sign in once for each the first time. After that, both stay signed in across restarts.</p>
 <div class="callout tip">
   <strong>Chat shows the wrong account?</strong>
-  Set <strong>Settings → Show → Prankcast Username</strong> to your own Prankcast username — this controls which creator's chat both features open.
+  Set <strong>Settings → Show → Prankcast Username</strong> to your own Prankcast username — this controls which creator's chat both features open. Close and reopen the chat after changing it.
 </div>
 
 <hr class="divider">
@@ -322,13 +352,13 @@
 <h2 id="soundboard">🎛️ Soundboard</h2>
 
 <h3>Banks</h3>
-<p>The soundboard is organised into banks (Jingles, Drops, Music, SFX by default). Click a tab to switch banks. Each bank has its own grid of buttons. Banks are fully configurable in <strong>Settings → Soundboard</strong>.</p>
+<p>The soundboard is organised into banks (a fresh install starts with a few empty banks). Click a tab to switch banks. Each bank has its own grid of buttons. Banks are fully configurable in <strong>Settings → Soundboard</strong>.</p>
 
 <h3>Pinned row</h3>
-<p>The top row of buttons (Intro, Outro, Stinger, etc.) is always visible regardless of which bank you're on. These are your most-used sounds — assign them once and forget about them.</p>
+<p>The pinned row of buttons is always visible regardless of which bank you're on — a good home for your intro, outro and stingers. These are your most-used sounds — assign them once and forget about them.</p>
 
 <h3>Playing sounds</h3>
-<p>Left-click a button to play. Click again to stop. A button highlights while its sound is playing. Sounds with Loop enabled play continuously until stopped.</p>
+<p>Left-click a button to play. Click again to stop (or turn on <strong>Touch Play Mode</strong> in Settings → Soundboard so a click always restarts the sound). A button highlights while its sound is playing. Right-click for <strong>Fade Stop</strong> and <strong>Load → Queue</strong> (send it to the decks).</p>
 
 <h3>Assigning files</h3>
 <p>Right-click a button → <strong>Assign File</strong> to browse for an audio file. Alternatively, drag and drop an audio file directly onto a button from Windows Explorer.</p>
@@ -337,13 +367,13 @@
 <p>Right-click → <strong>Customize Button</strong> opens the color picker. Click <strong>Button Colour</strong> or <strong>Text Colour</strong> at the top to choose which you're editing, then pick from the preset swatches, type a hex value, or use the system color picker. Reset reverts to theme defaults.</p>
 
 <h3>Locking the board</h3>
-<p>Click <strong>🔒 Lock</strong> in the bank tab bar before going live. A locked board prevents accidental file assignment or button moves. Right-click still works for Play and Queue — only editing is disabled.</p>
+<p>Click the <strong>🔓</strong> padlock in the bank tab bar (or <strong>Edit → Lock Board</strong>) before going live. A locked board prevents accidental file assignment, drag-and-drop or button moves. Right-click still works for Play, Fade Stop and Load → Queue — only editing is disabled.</p>
 
-<h3>BOARD Volume Slider <span class="new-tag">NEW</span></h3>
-<p>The horizontal amber slider sits to the right of the search bar. It controls the volume of all soundboard sounds (not the queue). Use the <strong>↓</strong> button for a smooth fade to zero, or click again to fade back up.</p>
+<h3>BOARD Volume Slider</h3>
+<p>The horizontal amber slider sits to the right of the search bar. It controls the volume of all soundboard sounds (not the decks). Use the <strong>↓</strong> button for a smooth fade to zero, or click again to fade back up.</p>
 
-<h3>Board Gain <span class="new-tag">NEW</span></h3>
-<p>Found in <strong>Settings → Soundboard</strong>, Board Gain adds a global boost (0-12 dB) to all soundboard audio. Use it when your clips are getting drowned out by queue music — 6 dB doubles the perceived volume, 12 dB quadruples it. This boost stacks with the BOARD volume slider.</p>
+<h3>Board Gain</h3>
+<p>Found in <strong>Settings → Soundboard</strong>, Board Gain adds a global boost (0-12 dB) to all soundboard audio. Use it when your clips are getting drowned out by deck music — 6 dB doubles the perceived volume, 12 dB quadruples it. This boost stacks with the BOARD volume slider.</p>
 
 <hr class="divider">
 
@@ -403,18 +433,18 @@
 <!-- ══════════════════════════════════════════ -->
 <h2 id="mic">🎙️ Mic Controls</h2>
 
-<p>The mic panel sits in the header between PANIC and the recorder. It controls your microphone input.</p>
+<p>The mic panel sits in the header between the MUTE MIC / PAUSE / STOP buttons and the recorder. Pick the mic it uses in <strong>Settings → Audio</strong>.</p>
 
-<h3>🎙 LIVE / MUTED</h3>
-<p>Toggles the mic between live and muted. When muted, the button turns red and shows MUTED. The hotkey for this is configurable in <strong>Settings → Hotkeys</strong>.</p>
+<h3>🎙 MUTE MIC</h3>
+<p>The big header button toggles your mic between live and muted. Hotkey: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> (changeable in <strong>Settings → Hotkeys</strong>).</p>
 
 <h3>VU meter</h3>
 <p>Shows real-time input level from your mic. Green is healthy, amber is loud, red is clipping.</p>
 
 <h3>GAIN slider</h3>
-<p>Adjusts the input gain applied to your mic signal before it reaches Voicemeeter. This is a software gain — not a substitute for gain staging at the hardware level.</p>
+<p>Software gain on your mic signal. It's not a substitute for setting gain properly on your interface or mixer.</p>
 
-<h3>Mic Processing chain <span class="new-tag">NEW</span></h3>
+<h3>Mic Processing chain</h3>
 <p>The Mixer tab's Mic Processing panel runs your mic through a real-time Gate → Compressor → Limiter chain (plus makeup gain) before it reaches your output device — separate from anything Voicemeeter itself does. Pick a preset (Gentle / Broadcast / Aggressive) or dial in Custom values.</p>
 <ul>
   <li><strong>GR meter</strong> — shows live gain reduction in dB. If it stays at 0.0 while you're talking at normal volume, your voice isn't loud enough to cross the compressor's threshold yet — try a punchier preset or a lower threshold.</li>
@@ -426,8 +456,13 @@
   Check that nothing else in your Voicemeeter routing (like a raw hardware mic strip) is unmuted and feeding the same output bus — if it is, you'll hear the untouched signal mixed in alongside the processed one, masking the effect.
 </div>
 
-<h3>🎚 Duck</h3>
-<p>Smoothly fades all soundboard audio down when toggled on, and back up when toggled off. Use this when putting a caller to air — press Duck before opening the phone line, press it again when they hang up. The fade duration is configurable in <strong>Settings → Audio → Fade Duration</strong>.</p>
+<h3>🎚 Duck and 💨 Cough</h3>
+<ul>
+  <li><strong>🎚 PTT DUCK</strong> — hold it down to dip the soundboard and decks; they come back up when you let go.</li>
+  <li><strong>🔒 LOCK DUCK</strong> — click to duck and stay ducked (handy while a caller is on air); click again to restore.</li>
+  <li><strong>💨 COUGH</strong> — hold to mute your mic for a second, release to go live again.</li>
+</ul>
+<p>How far the audio drops and how fast it fades are set in <strong>Settings → Audio → Duck Level</strong> and <strong>Duck Fade Duration</strong>.</p>
 
 <hr class="divider">
 
@@ -439,6 +474,7 @@
 <h3>Controls</h3>
 <ul>
   <li><strong>⏺ REC</strong> — Start recording from mic input</li>
+  <li><strong>📁</strong> — Open the recordings folder</li>
   <li><strong>▶ PLAY</strong> — Play back the current recording</li>
   <li><strong>⏹ STOP</strong> — Stop recording or playback</li>
   <li><strong>🔁 LOOP</strong> — Toggle loop on playback</li>
@@ -449,27 +485,27 @@
 <h3>FX buttons</h3>
 <p>Apply real-time voice effects to a recording before playback:</p>
 <ul>
-  <li><strong>🐿 Chipmunk</strong> — High pitch, fast speed</li>
-  <li><strong>🐋 Deep</strong> — Low pitch, slow speed</li>
-  <li><strong>🌊 Reverb</strong> — Room reverb effect</li>
-  <li><strong>🔊 Echo</strong> — Delay/echo effect</li>
-  <li><strong>📞 Lo-Fi</strong> — Phone/radio filter</li>
-  <li><strong>⏪ Reverse</strong> — Reverse the audio</li>
+  <li><strong>PITCH</strong> — high pitch, fast speed (chipmunk)</li>
+  <li><strong>DEEP</strong> — low pitch, slow speed</li>
+  <li><strong>REVERB</strong> — room reverb effect</li>
+  <li><strong>ECHO</strong> — delay/echo effect</li>
+  <li><strong>LO-FI</strong> — phone/radio filter</li>
+  <li><strong>REVERSE</strong> — reverse the audio</li>
 </ul>
-<p>Right-click any FX button to fine-tune its settings. Left-click to toggle on/off.</p>
+<p>Right-click any FX button to fine-tune its settings. Left-click to toggle on/off. PITCH and DEEP can't be on at the same time.</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="midi">🎹 MIDI Controller <span class="new-tag">NEW</span></h2>
+<h2 id="midi">🎹 MIDI Controller</h2>
 
 <p>Broadcast Backpack supports full button mapping for MIDI controllers — built and tested against the Akai APC Mini MK2, but any class-compliant MIDI controller should work.</p>
 
 <h3>MIDI Learn mode</h3>
-<p>Click <strong>🎹 MIDI</strong> in the header to toggle Learn mode. With it on, right-click any button in the app (soundboard slots, transport controls, GO LIVE, MUTE, PANIC, and more) to assign it to the next pad or button you press on your controller.</p>
+<p>First pick your controller in <strong>Settings → MIDI</strong> (MIDI Input, and MIDI Output for pad lights). Then click <strong>🎹 MIDI</strong> in the header to toggle Learn mode. With it on, right-click any button in the app (soundboard slots, transport controls, GO LIVE, MUTE, PANIC, and more) to assign it to the next pad or button you press on your controller.</p>
 
 <h3>Per-button configuration</h3>
-<p>For controllers with RGB pads (like the APC Mini MK2), the Button Configuration dialog gives you Voicemeeter-style numeric fields for Brightness, Blink, and Color per button, so your controller's LEDs reflect the app's state — which sound is playing, which deck is live, and so on.</p>
+<p>For controllers with RGB pads (like the APC Mini MK2), the Button Configuration dialog gives you Voicemeeter-style numeric fields for Brightness, Blink, and Color per button, so your controller's LEDs reflect the app's state — which sound is playing, which deck is live, and so on. Faders can be mapped too, and <strong>Settings → MIDI</strong> lists every mapping with Learn and ✕ buttons.</p>
 <div class="callout tip">
   <strong>Pinned buttons and banks</strong>
   Pinned soundboard buttons keep a stable MIDI mapping regardless of which bank is currently showing, so a pad assigned to a pinned sound always triggers the same sound no matter what's on screen.
@@ -478,7 +514,7 @@
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="preshow">✅ Pre-Show Checklist <span class="new-tag">NEW</span></h2>
+<h2 id="preshow">✅ Pre-Show Checklist</h2>
 
 <p>The <strong>Pre-Show</strong> tab in the right panel contains a configurable checklist of things to verify before going live — OBS running, Voicemeeter routing correct, MicroSIP connected, etc.</p>
 
@@ -502,6 +538,7 @@
   <li><span style="color:#20b85a">Green</span> — went live / ended live</li>
   <li><span style="color:#f0a020">Amber</span> — event (stamp, call, panic)</li>
   <li><span style="color:#ffd700">Gold</span> — gold moment</li>
+  <li><span style="color:#6aa8ff">Blue</span> — live chat (💬, with the API token)</li>
 </ul>
 
 <h3>Stamping</h3>
@@ -512,10 +549,12 @@
 
 <h3>Pausing, copying, exporting</h3>
 <ul>
-  <li><strong>⏸ Pause</strong> — stops the log from auto-scrolling (useful when reviewing during a show)</li>
-  <li><strong>📋 Copy Summary</strong> — copies the full log to clipboard</li>
-  <li><strong>💾 Export</strong> — saves the log to a <code>.txt</code> file</li>
-  <li><strong>🗑 Clear</strong> — clears the log (after confirmation)</li>
+  <li><strong>⏸</strong> — pause / resume auto-scroll (useful when reviewing during a show)</li>
+  <li><strong>📋</strong> — copy the full log to clipboard</li>
+  <li><strong>💾</strong> — save the log to a <code>.txt</code> file</li>
+  <li><strong>📺</strong> — copy Prankcast <code>/t</code> timestamp commands to clipboard</li>
+  <li><strong>🗑</strong> — clear the log (asks to confirm)</li>
+  <li><strong>🙈 / 🙉</strong> — Streaming Mode on/off (see <a href="#streammode">Streaming Mode</a>)</li>
 </ul>
 
 <p>Logs auto-save to <code>%USERPROFILE%\BroadcastBackpack\sessions\</code> every two minutes.</p>
@@ -523,17 +562,22 @@
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="bits">📌 Bits Board</h2>
+<h2 id="bits">📌 Bits &amp; Timers</h2>
 
-<p>The Bits Board is a notepad for show bit ideas — topics, premises, running gags. Each bit has a title, notes, and a Done checkbox.</p>
+<h3>Bits Board</h3>
+<p>A running list of show bit ideas — premises, topics, running gags. Type an idea in the box and press <kbd>Enter</kbd> or <strong>Add</strong>. Each bit shows when it was added, a Done checkbox, and ✕ to delete it.</p>
 <ul>
-  <li><strong>← / →</strong> — navigate between bits</li>
-  <li><strong>🎲</strong> — jump to a random unfinished bit</li>
-  <li><strong>↺ Reset</strong> — clear all Done marks</li>
-  <li><strong>+ Add Bit</strong> — create a new bit</li>
-  <li><strong>🗑 Delete</strong> — remove the current bit</li>
+  <li><strong>+ Add</strong> — add a new bit</li>
+  <li><strong>📄</strong> — open <code>bits.txt</code> in a text editor</li>
+  <li><strong>↺</strong> — clear all Done marks</li>
 </ul>
-<p>Bits auto-save to <code>config.json</code> as you navigate. Check <strong>Done</strong> on a bit to mark it as covered — the randomiser skips Done bits.</p>
+<p>Bits save to <code>config.json</code> and to <code>bits.txt</code> in your show data folder.</p>
+
+<h3>Timers</h3>
+<ul>
+  <li><strong>Countdown</strong> — type a time in <code>MM:SS</code> and press <strong>▶</strong>, or use the <strong>5m</strong> / <strong>10m</strong> quick buttons. <strong>⏹</strong> stops and resets it.</li>
+  <li><strong>Stopwatch</strong> — <strong>▶</strong> start, <strong>⏸</strong> pause, <strong>⏹</strong> reset, and <strong>📌</strong> logs a lap timestamp in the session log.</li>
+</ul>
 
 <hr class="divider">
 
@@ -541,15 +585,15 @@
 <h2 id="notes">📝 Notes</h2>
 
 <p>The bottom strip contains a multi-tab notepad. Tabs are configurable in <strong>Settings → Show → Note Tabs</strong>.</p>
-<p>Notes auto-save every 5 minutes and on close. Use the <strong>Save</strong> button to export a tab's content to a <code>.txt</code> file. Gold moment entries (from the hotkey) append a ⭐ marker with timestamp to the current notes tab.</p>
+<p>Notes auto-save every 5 minutes and on close. Use <strong>File → Save Notes</strong> to save them right away. Gold moment entries (from the hotkey) append a ⭐ marker with timestamp to the current notes tab.</p>
 
 <h3>Quick Copy</h3>
-<p>The Quick Copy panel (right side of the bottom strip) holds frequently used text snippets — Prankcast links, show slogans, canned responses. Click a snippet to copy it to clipboard instantly. Use <strong>+ Add</strong> to create new ones.</p>
+<p>The Quick Copy panel (right side of the bottom strip) holds frequently used text snippets — Prankcast links, show slogans, canned responses. Click a snippet to copy it to clipboard instantly. Use <strong>+ Add</strong> to create new ones, ✏ to edit and 🗑 to delete.</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="markers">🎙️ Marker Export <span class="new-tag">NEW</span></h2>
+<h2 id="markers">🎙️ Marker Export</h2>
 
 <p>Marker Export converts your session log into a marker file for use in Adobe Audition or Audacity, letting you instantly navigate to every sound cue, call, and stamp in your post-show recording.</p>
 
@@ -570,7 +614,7 @@
   <li>Click <strong>Export Audition .csv</strong> or <strong>Export Audacity .txt</strong>.</li>
 </ol>
 
-<h3>Smart Call Marker Merge <span class="new-tag">NEW</span></h3>
+<h3>Smart Call Marker Merge</h3>
 <p>Call markers are automatically merged into range markers with accurate duration. When a "Call started" event is followed by a matching "Call ended" event for the same phone number, the export produces a single marker that spans the entire call duration. The format is: <code>📞 Call — +15551234567 Duration: 03:45</code>.</p>
 <p>Orphaned calls (start with no end, or end with no matching start) are automatically skipped — only completed calls appear in the export.</p>
 
@@ -585,9 +629,9 @@
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="analytics">📊 Show Analytics <span class="new-tag">NEW</span></h2>
+<h2 id="analytics">📊 Show Analytics</h2>
 
-<p>After every completed show, the Companion saves a stats file to <code>%USERPROFILE%\BroadcastBackpack\analytics\</code>. The <strong>Analytics</strong> tab in the right panel (or <strong>Tools → Show Analytics</strong>) shows a historical dashboard across all your shows.</p>
+<p>After every completed show, the app saves a stats file to <code>%USERPROFILE%\BroadcastBackpack\analytics\</code>. <strong>Tools → Show Analytics</strong> opens a dashboard across all your shows.</p>
 
 <h3>What's tracked</h3>
 <ul>
@@ -604,21 +648,19 @@
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="settings-streaming">⚙️ Settings — Streaming <span class="new-tag">NEW</span></h2>
+<h2 id="settings-streaming">⚙️ Settings — Streaming</h2>
 
-<p>The Streaming tab is the first tab in Settings. All fields except Host, Port, and Bitrate are masked by default.</p>
+<p>The Streaming tab is the first tab in Settings. Mount point, username and password are hidden by default — click <strong>Show</strong> to check them.</p>
 
 <table>
-  <tr><th>Field</th><th>Description</th></tr>
-  <tr><td>Host</td><td>Icecast server hostname (e.g. <code>broadcast.dialtribe.com</code>)</td></tr>
-  <tr><td>Port</td><td>Icecast port (usually <code>80</code>)</td></tr>
-  <tr><td>Mount Point</td><td>Your stream mount (e.g. <code>/live</code>). Hidden by default.</td></tr>
-  <tr><td>Username</td><td>Usually <code>source</code>. Hidden by default.</td></tr>
-  <tr><td>Password</td><td>Your stream key / Icecast password. Hidden by default.</td></tr>
-  <tr><td>Bitrate</td><td>MP3 encode bitrate in kbps. 128 recommended.</td></tr>
-  <tr><td>Audio Input</td><td>Device to capture. Select your Voicemeeter output.</td></tr>
-  <tr><td>Auto-Reconnect</td><td>Automatically reconnect on dropout.</td></tr>
-  <tr><td>Max Reconnects</td><td>How many reconnect attempts before giving up.</td></tr>
+  <tr><th>Section</th><th>What's in it</th></tr>
+  <tr><td>Server</td><td>Host (<code>broadcast.dialtribe.com</code> for Prankcast), Port (<code>80</code>), Mount, Username and Password (<code>source</code>)</td></tr>
+  <tr><td>Encoding</td><td>MP3 bitrate in kbps. 128 recommended.</td></tr>
+  <tr><td>Audio Input Device</td><td>What gets streamed — usually the Voicemeeter output that carries your full mix.</td></tr>
+  <tr><td>Reconnect</td><td>Auto-Reconnect on dropout, and Max Attempts before giving up.</td></tr>
+  <tr><td>Show Data Folder</td><td>Where session logs, marker exports and backups go. Leave blank for the default (<code>%USERPROFILE%\BroadcastBackpack</code>).</td></tr>
+  <tr><td>Backup Recording</td><td>Record Local Backup saves the same audio you're streaming to MP3 files on your PC, in chunks (Chunk Length in minutes) — a safety net if the connection drops.</td></tr>
+  <tr><td>Streaming Video Mode</td><td>Mask Caller Numbers — see <a href="#streammode">Streaming Mode</a>.</td></tr>
 </table>
 
 <div class="callout warn">
@@ -631,13 +673,12 @@
 <!-- ══════════════════════════════════════════ -->
 <h2 id="settings-audio">⚙️ Settings — Audio</h2>
 <ul>
-  <li><strong>Output Device</strong> — where soundboard and queue audio plays. Select your Voicemeeter virtual input for routing through your mix.</li>
-  <li><strong>Input Device</strong> — mic input for the tape recorder capture.</li>
-  <li><strong>Mic Input Device</strong> — device used for the mic mute/VU/gain controls.</li>
-  <li><strong>Recording Format</strong> — WAV or MP3 for tape recorder saves.</li>
-  <li><strong>Recordings Folder</strong> — where recorder saves are stored.</li>
-  <li><strong>Fade Duration</strong> — how long the Duck fade takes in seconds.</li>
-  <li><strong>Log Sounds Longer Than</strong> — sounds shorter than this threshold are not logged in the session log (avoids cluttering the log with very short stabs).</li>
+  <li><strong>Audio Routing</strong> — choose <em>I use Voicemeeter</em> or <em>I don't use Voicemeeter</em>; the rest of the tab shows guidance for your setup. Here you pick the output device (where soundboard and decks play), the mic input device, and the broadcast device. The app warns you if a choice looks wrong, like a Voicemeeter output bus picked as an output.</li>
+  <li><strong>Recordings Folder</strong> and <strong>Recording Format</strong> (WAV or MP3) — for tape recorder saves.</li>
+  <li><strong>Fade Out Duration</strong> — how long Fade Stop takes.</li>
+  <li><strong>Minimum sound duration to log</strong> — shorter sounds aren't written to the session log, so quick stabs don't clutter it.</li>
+  <li><strong>Auto Sound Leveling</strong> — evens out the loudness of your soundboard and deck files to a Target LUFS (−16 is a common broadcast target). <strong>Scan Existing</strong> levels the sounds you already have. Needs <code>pyloudnorm</code>.</li>
+  <li><strong>Duck Level</strong> and <strong>Duck Fade Duration</strong> — how far and how fast PTT DUCK / LOCK DUCK drop the audio.</li>
 </ul>
 
 <hr class="divider">
@@ -645,10 +686,38 @@
 <!-- ══════════════════════════════════════════ -->
 <h2 id="settings-soundboard">⚙️ Settings — Soundboard</h2>
 <ul>
-  <li><strong>Pinned Count</strong> — how many buttons appear in the always-visible pinned row (1–10).</li>
-  <li><strong>Music Bank</strong> — designate one bank as the music bank for more detailed session log entries.</li>
-  <li><strong>Banks</strong> — rename banks, set rows/columns. Changes take effect on Save &amp; Close.</li>
+  <li><strong>Pinned Row Button Count</strong> — how many buttons appear in the always-visible pinned row.</li>
+  <li><strong>Music Bank</strong> — one bank whose sounds get more detailed session log entries.</li>
+  <li><strong>Playback Modes</strong> — Touch Play Mode (a click always restarts the sound) and Automix (crossfade between queue tracks, with a crossfade duration).</li>
+  <li><strong>Board Gain</strong> — boost soundboard clips (0 = off, 6 = 2×, 12 = 4× louder).</li>
+  <li><strong>Bank Editor</strong> — add, rename, reorder (↑ ↓) and delete banks, and set rows/columns.</li>
+  <li><strong>Backup / Transfer</strong> — Export or Import your whole soundboard (every bank and button) in one file.</li>
 </ul>
+
+<hr class="divider">
+
+<!-- ══════════════════════════════════════════ -->
+<h2 id="settings-show">⚙️ Settings — Show</h2>
+<ul>
+  <li><strong>Show Name</strong> and <strong>Current Episode Number</strong> — used in the post-show dialog.</li>
+  <li><strong>Title Template</strong> — the default episode title. Use <code>{n}</code> (episode #), <code>{date}</code>, <code>{show}</code> and <code>{duration}</code>.</li>
+  <li><strong>Prankcast Username</strong> — your name on Prankcast (the part after <code>prankcast.com/</code>). Chat, the live badge and chat logging all use it.</li>
+  <li><strong>Prankcast URL</strong> — your show link, used by the 🌐 Prankcast button and the Discord <code>{url}</code>. Filled in from your username if you leave it blank.</li>
+  <li><strong>Note Tabs</strong> — the names of the notes tabs, comma-separated.</li>
+</ul>
+
+<hr class="divider">
+
+<!-- ══════════════════════════════════════════ -->
+<h2 id="settings-other">⚙️ Settings — Other Tabs</h2>
+<table>
+  <tr><th>Tab</th><th>What it's for</th></tr>
+  <tr><td>Websites</td><td>The sites listed in the Show tab's <em>Quick Folders + Sites</em> dropdown.</td></tr>
+  <tr><td>Hotkeys</td><td>Click a field and press your key combo. ✕ clears one; Reset to Defaults or Clear All.</td></tr>
+  <tr><td>MIDI</td><td>MIDI input/output, the bank-mirroring grid option, and every button and fader mapping. See <a href="#midi">MIDI Controller</a>.</td></tr>
+  <tr><td>Visual</td><td>Colour theme (export/import, simple accent mode or every colour key), soundboard look, window opacity and button font size. Theme changes need a restart.</td></tr>
+  <tr><td>About</td><td>Version info and this help guide.</td></tr>
+</table>
 
 <hr class="divider">
 
@@ -658,7 +727,7 @@
 <h3>Discord Webhook</h3>
 <p>Enable to fire a go-live notification to a Discord channel when you press GO LIVE. Enter the webhook URL and customise the message text. Use <code>{url}</code> in the message to insert your Prankcast link.</p>
 
-<h3>Prankcast API <span class="new-tag">NEW</span></h3>
+<h3>Prankcast API</h3>
 <p>Paste your token from Prankcast → Settings → Developers → <strong>API token</strong> (click Copy there), then click <strong>Test connection</strong> — you want <em>Status ✓</em> and <em>Chat ✓</em>. Also set your Prankcast username in Settings → Show. Two switches:</p>
 <ul>
   <li><strong>Log live chat into the session log</strong> — from GO LIVE to END LIVE, every chat message lands in the session log as <code>💬 name: message</code> (bots marked 🤖), within a few seconds. Chat lines are saved with the session text but kept out of the Audition/Audacity marker export so a busy chat doesn't bury your call markers. END LIVE adds a count of messages logged. Needs the token.</li>
@@ -666,16 +735,19 @@
 </ul>
 <p>Your token lets anyone read and post in your chat, so keep it private. It's stored in <code>config.json</code> alongside your other settings.</p>
 
+<h3>VoIP.ms Show Line Routing</h3>
+<p>If your call-in number is on VoIP.ms, the app can switch its routing for you: to your Calling Queue when you press GO LIVE, back to your IVR at END LIVE. Enter your VoIP.ms API username (account email) and API password, the show line DID, and the two routing values in VoIP.ms format — e.g. <code>queue:7</code> for live and <code>ivr:3</code> for offline. The <a href="#header">Show Line badge</a> shows the result. API access has to be turned on in your VoIP.ms account first.</p>
+
 <h3>MicroSIP Call Logging</h3>
 <p>Click <strong>Launch MicroSIP Setup Wizard</strong> to auto-configure MicroSIP. See <a href="#microsip">MicroSIP Wizard</a> below.</p>
 
 <h3>Preferred Browser</h3>
-<p>Select which browser opens when you click website links in the Companion. Detected browsers are listed automatically.</p>
+<p>Select which browser opens when you click website links in the app. Detected browsers are listed automatically.</p>
 
 <hr class="divider">
 
 <!-- ══════════════════════════════════════════ -->
-<h2 id="microsip">🔧 MicroSIP Setup Wizard <span class="new-tag">NEW</span></h2>
+<h2 id="microsip">🔧 MicroSIP Setup Wizard</h2>
 
 <p>The wizard automatically writes the call hook configuration into your <code>MicroSIP.ini</code> file. No manual INI editing required.</p>
 
@@ -723,7 +795,7 @@
   <tr><td>Undo last slot change</td><td><kbd>Ctrl+Z</kbd></td></tr>
   <tr><td>Open Settings</td><td><kbd>Ctrl+,</kbd></td></tr>
 </table>
-<p>All hotkeys are customisable in <strong>Settings → Hotkeys</strong>. Leave a field blank to disable that hotkey.</p>
+<p>All hotkeys are customisable in <strong>Settings → Hotkeys</strong>. Clear a field (✕) to disable that hotkey.</p>
 
 <hr class="divider">
 
@@ -732,13 +804,13 @@
 
 <div class="grid">
   <div class="card"><div class="icon">⚡</div><h4>Instant bank switching</h4><p>Sound durations are cached after first load. Bank tabs switch instantly after the first visit.</p></div>
-  <div class="card"><div class="icon">🎚️</div><h4>Duck for callers</h4><p>Hit Duck in the mic panel before opening the phone line — music fades smoothly. Hit it again when they hang up.</p></div>
+  <div class="card"><div class="icon">🎚️</div><h4>Duck for callers</h4><p>Hit 🔒 LOCK DUCK before opening the phone line — music fades smoothly. Hit it again when they hang up.</p></div>
   <div class="card"><div class="icon">📌</div><h4>Stamp everything</h4><p>Mark your best bits live. When you export markers post-show, you have a complete timestamped map of the episode.</p></div>
-  <div class="card"><div class="icon">🎲</div><h4>Bits board randomiser</h4><p>Hit 🎲 when you're running dry on ideas mid-show. It skips bits already marked Done.</p></div>
+  <div class="card"><div class="icon">📝</div><h4>Feed the Bits Board</h4><p>Jot premises into the Bits tab all week. Mid-show, glance at what isn't ticked Done yet when you're running dry.</p></div>
   <div class="card"><div class="icon">🔒</div><h4>Lock before going live</h4><p>Lock the soundboard before you start to prevent accidentally moving or overwriting a button mid-show.</p></div>
-  <div class="card"><div class="icon">📻</div><h4>Mini mode for dual screen</h4><p>Run the full companion on your production screen. Pop mini mode onto a second monitor — it's always on top.</p></div>
+  <div class="card"><div class="icon">📻</div><h4>Mini mode for dual screen</h4><p>Run the full app on your production screen. Pop mini mode onto a second monitor — it's always on top.</p></div>
   <div class="card"><div class="icon">✅</div><h4>Checklist before every show</h4><p>Reset the Pre-Show Checklist at the start of each show. Don't hit GO LIVE until everything is green.</p></div>
-  <div class="card"><div class="icon">🎵</div><h4>Queue auto mode</h4><p>Load your music library into the queue and turn on Auto — it plays through continuously with no intervention.</p></div>
+  <div class="card"><div class="icon">🎵</div><h4>Auto DJ</h4><p>Load your music into the Mixer playlist and turn on 🤖 Auto DJ — it plays through continuously with no intervention.</p></div>
   <div class="card"><div class="icon">🎙️</div><h4>Marker export timing</h4><p>The session log clock starts the moment the stream connects — not when you press GO LIVE. This keeps marker timestamps perfectly aligned with the Prankcast recording.</p></div>
 </div>
 
@@ -750,14 +822,14 @@
 <details>
   <summary>The app won't start — I see a Python error</summary>
   <div class="faq-body">
-    <p>Run <code>pip install -r requirements.txt</code> in the app folder. Key dependencies: <code>customtkinter</code>, <code>pygame</code>, <code>sounddevice</code>, <code>pycaw</code>, <code>tkinterdnd2</code>. For streaming and FX also run <code>pip install lameenc pedalboard</code>.</p>
+    <p>Run <code>pip install -r requirements.txt</code> in the app folder. That installs everything, including streaming (<code>lameenc</code>), FX (<code>pedalboard</code>), MIDI (<code>mido</code>) and the chat window (<code>pywebview</code>). Or use the packaged release, which needs no Python at all.</p>
   </div>
 </details>
 
 <details>
   <summary>Sound buttons aren't playing audio</summary>
   <div class="faq-body">
-    <p>Check <strong>Settings → Audio → Output Device</strong>. If you're using Voicemeeter, select your Voicemeeter virtual input. Also check MUTE isn't active.</p>
+    <p>Check <strong>Settings → Audio → Output Device</strong>. If you're using Voicemeeter, select your Voicemeeter virtual input. Also make sure ⏸ PAUSE isn't active and the BOARD volume isn't down.</p>
   </div>
 </details>
 
@@ -792,7 +864,7 @@
 <details>
   <summary>MicroSIP events aren't appearing in the session log</summary>
   <div class="faq-body">
-    <p>Check: (1) The Companion must be running before MicroSIP fires the hook. (2) Run the wizard again and verify both paths are correct and neither contains spaces. (3) Check <code>call_hook_debug.log</code> in your app folder — it logs every time the hook fires and any errors. (4) Make sure MicroSIP was closed before the wizard wrote to the INI, then restarted after.</p>
+    <p>Check: (1) Broadcast Backpack must be running before MicroSIP fires the hook. (2) Run the wizard again and verify both paths are correct. (3) Check <code>call_hook_debug.log</code> in <code>%USERPROFILE%\BroadcastBackpack</code> — it logs every time the hook fires and any errors. (4) Make sure MicroSIP was closed before the wizard wrote to the INI, then restarted after.</p>
   </div>
 </details>
 
@@ -806,7 +878,7 @@
 <details>
   <summary>Drag and drop onto soundboard buttons isn't working</summary>
   <div class="faq-body">
-    <p>Make sure <code>tkinterdnd2</code> is installed. Drag from Windows Explorer rather than another app. The board must be unlocked (🔓 Edit in the tab bar).</p>
+    <p>Make sure <code>tkinterdnd2</code> is installed. Drag from Windows Explorer rather than another app. The board must be unlocked (padlock in the bank tab bar shows 🔓).</p>
   </div>
 </details>
 

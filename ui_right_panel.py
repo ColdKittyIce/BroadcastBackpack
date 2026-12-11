@@ -667,7 +667,7 @@ NOTES:
             log.warning("populate_show_template: %s", e)
 
     def _schedule_autosave(self):
-        interval = max(30, self.cfg.config.get(
+        interval = max(1, self.cfg.config.get(
             "autosave_interval", 5)) * 60 * 1000
         self._autosave_job = self.after(interval, self._autosave)
 
