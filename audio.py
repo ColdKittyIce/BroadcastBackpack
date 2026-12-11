@@ -13,6 +13,22 @@ from datetime import datetime
 
 log = logging.getLogger("icecat.audio")
 
+
+def _safe_rms(block) -> float:
+    """RMS level of an audio block for the level meters. Some drivers
+    occasionally hand back a corrupt buffer with absurd/NaN/inf values,
+    which overflowed the old `np.mean(data ** 2)` (numpy RuntimeWarning)
+    and spiked the meter to 100%. A block like that isn't real audio, so
+    it's discarded (reads as 0) instead of measured. Normal blocks are
+    clamped to -1..1 and measured in float64 so nothing can overflow."""
+    d = np.asarray(block, dtype=np.float64)
+    if d.size == 0:
+        return 0.0
+    if not np.all(np.isfinite(d)) or np.max(np.abs(d)) > 10.0:
+        return 0.0          # corrupt driver buffer — ignore it
+    np.clip(d, -1.0, 1.0, out=d)
+    return float(np.sqrt(np.mean(d * d)))
+
 # ── Optional deps ─────────────────────────────────────────────────
 try:
     from pedalboard import (Pedalboard, Reverb, Delay,
@@ -30,10 +46,11 @@ try:
 except ImportError:
     HAS_SCIPY_RESAMPLE = False
 
-log.warning("audio.py: resample backend = %s",
-           "scipy.signal.resample_poly (fast)" if HAS_SCIPY_RESAMPLE
-           else "np.interp fallback (SLOW — scipy not importable, "
-                "check it's actually installed)")
+if HAS_SCIPY_RESAMPLE:
+    log.info("audio.py: resample backend = scipy.signal.resample_poly (fast)")
+else:
+    log.warning("audio.py: resample backend = np.interp fallback "
+                "(SLOW — scipy not importable, check it's actually installed)")
 
 try:
     import sounddevice as sd
@@ -100,6 +117,11 @@ class AudioManager:
         self._prefetch_inflight: set  = set()  # paths currently decoding
         self._prefetch_lock            = threading.Lock()
         self.raw_sounds:dict  = {}      # idx → file path
+        self._board_channel_vol: dict = {}  # board idx -> that button's own volume,
+                                             # remembered from play() so
+                                             # _update_all_volumes() can recombine
+                                             # it with a fresh dynamic mix value
+                                             # without touching the Sound object
         self.master_vol       = 1.0
         self.board_vol        = 1.0     # Soundboard volume
         self.queue_vol        = 1.0     # Queue volume (also Deck A)
@@ -528,7 +550,13 @@ class AudioManager:
                 cached = self._prefetch_cache.pop(path, None)
             if cached is not None:
                 try:
-                    cached.set_volume(self._effective_vol() * self._loudness_gain(path))
+                    # Static per-file layer only (loudness leveling). Master
+                    # volume / duck fade are NOT baked in here — they're
+                    # applied purely at the Channel level in play()/
+                    # _update_all_volumes(), so ducking never leaves a
+                    # stale low volume baked into this Sound after it
+                    # releases.
+                    cached.set_volume(self._loudness_gain(path))
                     self.sounds[idx]     = cached
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -548,7 +576,8 @@ class AudioManager:
             # No FX — fast path, safe on main thread
             try:
                 snd = self._decode_sound_direct(path)
-                snd.set_volume(self._effective_vol() * self._loudness_gain(path))
+                # Static per-file layer only — see note above.
+                snd.set_volume(self._loudness_gain(path))
                 self.sounds[idx]     = snd
                 self.raw_sounds[idx] = path
                 self._maybe_gc()
@@ -561,7 +590,8 @@ class AudioManager:
             try:
                 snd = self._apply_fx(path, fx)
                 if snd:
-                    snd.set_volume(self._effective_vol() * self._loudness_gain(path))
+                    # Static per-file layer only — see note above.
+                    snd.set_volume(self._loudness_gain(path))
                     self.sounds[idx]     = snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -569,7 +599,8 @@ class AudioManager:
                 else:
                     # FX failed — fall back to raw
                     raw_snd = pygame.mixer.Sound(path)
-                    raw_snd.set_volume(self._effective_vol() * self._loudness_gain(path))
+                    # Static per-file layer only — see note above.
+                    raw_snd.set_volume(self._loudness_gain(path))
                     self.sounds[idx]     = raw_snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -578,7 +609,8 @@ class AudioManager:
                 log.warning(f"FX prepare [{idx}]: {e}")
                 try:
                     raw_snd = pygame.mixer.Sound(path)
-                    raw_snd.set_volume(self._effective_vol() * self._loudness_gain(path))
+                    # Static per-file layer only — see note above.
+                    raw_snd.set_volume(self._loudness_gain(path))
                     self.sounds[idx]     = raw_snd
                     self.raw_sounds[idx] = path
                     self._maybe_gc()
@@ -599,12 +631,20 @@ class AudioManager:
                 ch.stop()
             ch.play(self.sounds[idx], loops=-1 if loop else 0)
             # Apply per-button volume combined with appropriate channel volume
+            vol_clamped = min(1.0, max(0.0, volume))
             if idx == CH_QUEUE:
-                effective_vol = min(1.0, max(0.0, volume)) * self._effective_queue_vol()
+                effective_vol = vol_clamped * self._effective_queue_vol()
             elif idx == CH_DECK_B:
-                effective_vol = min(1.0, max(0.0, volume)) * self._effective_deck_b_vol()
+                effective_vol = vol_clamped * self._effective_deck_b_vol()
             else:
-                effective_vol = min(1.0, max(0.0, volume)) * self._effective_board_vol()
+                # Remember this channel's own per-button volume so
+                # _update_all_volumes() can recombine it correctly with a
+                # fresh dynamic mix value later (duck engaging/releasing,
+                # board slider moving) — instead of overwriting the
+                # Sound's own baked-in volume (loudness leveling), which
+                # is what silently wiped it out before.
+                self._board_channel_vol[idx] = vol_clamped
+                effective_vol = vol_clamped * self._effective_board_vol()
             ch.set_volume(effective_vol)
         except Exception as e:
             log.warning(f"Play [{idx}]: {e}")
@@ -617,6 +657,7 @@ class AudioManager:
                     pygame.mixer.Channel(idx).stop()
             except Exception as e:
                 log.warning(f"Stop [{idx}]: {e}")
+        self._board_channel_vol.pop(idx, None)
 
     def fade_stop(self, idx: int, ms: int = 3000):
         if self.initialized:
@@ -625,6 +666,7 @@ class AudioManager:
     def stop_all(self):
         if self.initialized:
             pygame.mixer.stop()
+        self._board_channel_vol.clear()
 
     def pause_all(self):
         """Freeze every currently-playing channel in place (resumable),
@@ -648,6 +690,7 @@ class AudioManager:
                 log.warning("audio.py:cleanup: %s", e)
         self.sounds.clear()
         self.raw_sounds.clear()
+        self._board_channel_vol.clear()
         self._dur_cache.clear()
         self._now_playing.clear()
         self._play_order.clear()
@@ -847,11 +890,20 @@ class AudioManager:
         board_ev  = self._effective_board_vol()
         queue_ev  = self._effective_queue_vol()
         deck_b_ev = self._effective_deck_b_vol()
-        # Soundboard channels (0-507, below the reserved range)
-        for idx, s in self.sounds.items():
+        # Soundboard channels (0-507, below the reserved range). Applied
+        # via Channel.set_volume(), never Sound.set_volume(). The Sound's
+        # own volume holds that file's static, one-time-baked loudness
+        # leveling gain — touching it here used to silently wipe that out
+        # (and any per-button volume) every time the duck or a slider
+        # moved. Recombine each channel's own remembered per-button volume
+        # with the fresh dynamic mix value instead.
+        for idx in list(self.sounds.keys()):
             if idx < SOUNDBOARD_MAX_SLOTS:
-                try: s.set_volume(board_ev)
-                except Exception: pass
+                try:
+                    btn_vol = self._board_channel_vol.get(idx, 1.0)
+                    pygame.mixer.Channel(idx).set_volume(btn_vol * board_ev)
+                except Exception as e:
+                    log.warning("audio.py:_update_all_volumes board: %s", e)
         # Queue / Deck A channel
         try:
             if self.initialized:
@@ -889,9 +941,21 @@ class AudioManager:
     def get_vu_level(self) -> float:
         """Snappy VU for soundboard/queue channels."""
         ev     = self._effective_vol()
-        active = sum(1 for i in range(248)
-                     if self.initialized
-                     and pygame.mixer.Channel(i).get_busy())
+        # Only check channels that actually have a soundboard sound loaded,
+        # rather than blindly scanning a fixed range. The old range(248)
+        # was a stale bound from before SOUNDBOARD_MAX_SLOTS was raised to
+        # 4092 — any sound playing on a higher-bank channel (>=248) never
+        # registered on the meter. Iterating self.sounds is both correct
+        # for the full channel range and cheaper than a 4092-wide scan.
+        active = 0
+        if self.initialized:
+            for i in self.sounds.keys():
+                if i < SOUNDBOARD_MAX_SLOTS:
+                    try:
+                        if pygame.mixer.Channel(i).get_busy():
+                            active += 1
+                    except Exception:
+                        pass
         try:
             if self.initialized and pygame.mixer.Channel(CH_QUEUE).get_busy():
                 active += 1
@@ -923,16 +987,21 @@ class AudioManager:
         return self._vu_rec
 
     def get_soundboard_vu_level(self) -> float:
-        """VU for soundboard channels (0–247) based on active channel count."""
+        """VU for soundboard channels based on active channel count."""
         if not hasattr(self, "_vu_board"):
             self._vu_board = 0.0
         active = 0
         if self.initialized:
-            try:
-                active = sum(1 for i in range(248)
-                             if pygame.mixer.Channel(i).get_busy())
-            except Exception as e:
-                log.warning("audio.py:get_soundboard_vu_level: %s", e)
+            # Iterate loaded soundboard sounds rather than a fixed range —
+            # see note in get_vu_level(). range(248) missed any sound on a
+            # channel >=248 once SOUNDBOARD_MAX_SLOTS grew to 4092.
+            for i in self.sounds.keys():
+                if i < SOUNDBOARD_MAX_SLOTS:
+                    try:
+                        if pygame.mixer.Channel(i).get_busy():
+                            active += 1
+                    except Exception as e:
+                        log.warning("audio.py:get_soundboard_vu_level: %s", e)
         ev = self._effective_board_vol()
         if active == 0 or ev < 0.01:
             self._vu_board = max(0.0, self._vu_board - 0.30)
@@ -986,7 +1055,7 @@ class AudioManager:
         NOISE_FLOOR = 0.004   # below this RMS → treat as silence
 
         def _callback(indata, frames, time_info, status):
-            rms = float(np.sqrt(np.mean(indata ** 2)))
+            rms = _safe_rms(indata)
             if rms < NOISE_FLOOR:
                 rms = 0.0
             with self._vu_broadcast_lock:
@@ -1664,6 +1733,17 @@ class MicManager:
         cached_dev_name = None
         cached_dev_idx  = None
         cached_sr       = 44100
+        # Error-flood suppression: a device that can't open (e.g. held
+        # exclusively by Voicemeeter/Rocket, or a DirectSound host error)
+        # used to fail every 0.3s forever and log every single failure —
+        # thousands of identical WARNING lines in a single session. Log
+        # the first failure, then suppress identical repeats and only
+        # emit a periodic consolidated reminder with a running count.
+        # Also back the retry interval off while failing so a persistently
+        # broken device isn't hammered several times a second.
+        last_err_str   = None
+        fail_streak    = 0
+        REMINDER_EVERY = 100   # after the first, log again every Nth repeat
         while True:
             try:
                 dev_name = self.cfg.config.get(
@@ -1686,15 +1766,35 @@ class MicManager:
                     int(cached_sr * 0.05), samplerate=cached_sr,
                     channels=1, dtype="float32",
                     device=cached_dev_idx, blocking=True)
-                rms = float(np.sqrt(np.mean(data ** 2)))
+                rms = _safe_rms(data)
                 with self._level_lock:
                     self._level = min(1.0, rms * 8.0)
+                # Recovered — if we'd been failing, say so once, then reset.
+                if fail_streak:
+                    log.info("audio.py:_poll_level: mic level polling "
+                             "recovered after %d failed attempt(s)",
+                             fail_streak)
+                    fail_streak  = 0
+                    last_err_str = None
             except Exception as e:
-                log.warning("audio.py:_poll_level: %s", e)
+                err_str = str(e)
+                if err_str != last_err_str:
+                    # A new/different error — log it once at full detail.
+                    log.warning("audio.py:_poll_level: %s", err_str)
+                    last_err_str = err_str
+                    fail_streak  = 1
+                else:
+                    fail_streak += 1
+                    if fail_streak % REMINDER_EVERY == 0:
+                        log.warning(
+                            "audio.py:_poll_level: same mic-input error "
+                            "still occurring (%d times): %s",
+                            fail_streak, err_str)
                 with self._level_lock:
                     self._level = 0.0
                 cached_dev_name = None   # force re-scan next tick
-                time.sleep(0.3)
+                # Back off: brief while transient, longer once clearly stuck.
+                time.sleep(0.3 if fail_streak < 10 else 2.0)
 
     def get_level(self) -> float:
         with self._level_lock:

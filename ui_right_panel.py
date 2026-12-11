@@ -390,8 +390,9 @@ class ToolsSection(ctk.CTkFrame):
         """Open Prankcast chat in a pinned window (own process, via
         pywebview) instead of a regular browser tab. Falls back to the
         browser if pywebview isn't installed."""
-        username = self.cfg.config.get("prankcast_username", "icecat")
-        url = f"https://prankcast.com/{username}/chat"
+        username = (self.cfg.config.get("prankcast_username", "") or "").strip()
+        url = (f"https://prankcast.com/{username}/chat" if username
+               else "https://prankcast.com")
 
         from prankcast_chat import dependencies_ok
         if not dependencies_ok():
@@ -637,7 +638,7 @@ class NotesSection(ctk.CTkFrame):
             from datetime import datetime
             ep_num = self.cfg.config.get("episode_number", 1)
             date_str = datetime.now().strftime("%B %d, %Y")
-            show_name = self.cfg.config.get("show_name", "The Chill")
+            show_name = self.cfg.config.get("show_name", "My Show")
             
             template = f"""═══════════════════════════════════════
 {show_name} — Episode {ep_num}
@@ -831,6 +832,8 @@ class SessionLogSection(ctk.CTkFrame):
         self._log.tag_config("gold",  foreground=C["gold"])
         self._log.tag_config("music", foreground=C["blue_hi"])
         self._log.tag_config("stamp", foreground=C["amber_hi"])
+        self._log.tag_config("chat",  foreground=C["blue_light"])
+        self._log.tag_config("chatname", foreground=C["blue_hi"])
 
         # ts_row contents:
 
@@ -982,6 +985,33 @@ class SessionLogSection(ctk.CTkFrame):
         self._entries.append(e)
         self._write(self._entry_to_parts(e))
 
+    def log_chat(self, name: str, text: str, kind: str = "message",
+                 reply_to: str = "", whisper: bool = False,
+                 image: bool = False):
+        """One live Prankcast chat message (from the chat API).
+        Shown in the log and kept in the saved/autosaved session text,
+        but deliberately NOT in entries_as_lines(), so a busy chat
+        doesn't flood the Audition/Audacity marker export."""
+        ts = self._ts()
+        e = {"ts": ts, "type": "chat", "name": name, "text": text,
+             "kind": kind, "reply_to": reply_to,
+             "whisper": whisper, "image": image}
+        self._entries.append(e)
+        self._write(self._entry_to_parts(e))
+
+    @staticmethod
+    def _chat_line(e: dict) -> tuple:
+        """(name_part, text_part) for a chat entry."""
+        icon = "🤖" if e.get("kind") == "bot" else (
+               "🤫" if e.get("whisper") else "💬")
+        name = f"{icon} {e.get('name','')}"
+        if e.get("reply_to"):
+            name += f" → {e['reply_to']}"
+        text = e.get("text", "") or ""
+        if e.get("image"):
+            text = (text + " [image]").strip()
+        return name, text
+
     def log_countdown_start(self, mm: int, ss: int):
         ts = self._ts()
         e = {"ts": ts, "type": "countdown_start", "mm": mm, "ss": ss}
@@ -1057,6 +1087,10 @@ class SessionLogSection(ctk.CTkFrame):
                     (f"⏱ Countdown started: {mm:02d}:{ss:02d}", "event")]
         if t == "countdown_end":
             return [(f"[{ts}] ", "ts"), ("⏱ Countdown finished", "event")]
+        if t == "chat":
+            name, text = self._chat_line(e)
+            return [(f"[{ts}] ", "ts"), (f"{name}: ", "chatname"),
+                    (text, "chat")]
         # "event" — covers manual/MicroSIP call lines, panic, stream status, etc.
         text = e.get("text", "")
         if mask:
@@ -1122,6 +1156,9 @@ class SessionLogSection(ctk.CTkFrame):
                 note = e.get("text", "")
                 lines.append(f"[{e['ts']}] 📌 {note}" if note
                              else f"[{e['ts']}] 📌")
+            elif e["type"] == "chat":
+                name, text = self._chat_line(e)
+                lines.append(f"[{e['ts']}] {name}: {text}")
         return "\n".join(lines)
 
     def get_summary_text(self) -> str:
@@ -1499,7 +1536,7 @@ class BitsBoardSection(ctk.CTkFrame):
         """Write all premises to bits.txt for safe keeping."""
         try:
             self._bits_path.parent.mkdir(parents=True, exist_ok=True)
-            lines = ["IceCat Show Companion — Bits Board",
+            lines = ["Broadcast Backpack — Bits Board",
                      f"Last updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                      "=" * 50, ""]
             for bit in self._bits():
@@ -2650,8 +2687,14 @@ class ChatTabSection(ctk.CTkFrame):
         self._build()
 
     def _build(self):
-        username = self.cfg.config.get("prankcast_username", "icecat")
+        username = (self.cfg.config.get("prankcast_username", "") or "").strip()
         self._url = f"https://prankcast.com/{username}/chat"
+        if not username:
+            self._show_fallback(
+                "Set your Prankcast username in\n"
+                "Settings → Show, then restart the app\n"
+                "to dock your live chat here.")
+            return
 
         if not chat_dock.dependencies_ok():
             self._show_fallback(

@@ -180,7 +180,7 @@ class MarkerExportDialog(ctk.CTkToplevel):
         [Mar 22 14:32:01  [00:23:45]] ▶ label  (1:23) [Board]
         [Mar 22 14:32:01] 🔴 WENT LIVE
 
-    Wall clock time is in local timezone (America/Detroit).
+    Wall clock time is in the marker_timezone setting (default America/New_York).
     Show start/end entered in UTC (from Prankcast dashboard).
     """
 
@@ -237,7 +237,7 @@ class MarkerExportDialog(ctk.CTkToplevel):
             try:
                 from datetime import timedelta
                 tz      = pytz.timezone(
-                    self.cfg.config.get("marker_timezone", "America/Detroit"))
+                    self.cfg.config.get("marker_timezone", "America/New_York"))
                 utc_start = self.go_live_wall.astimezone(pytz.utc)
                 self._start_e.insert(0,
                     utc_start.strftime(self.INPUT_UTC_FMT))
@@ -325,7 +325,7 @@ class MarkerExportDialog(ctk.CTkToplevel):
             return None
         try:
             tz    = pytz.timezone(
-                self.cfg.config.get("marker_timezone", "America/Detroit"))
+                self.cfg.config.get("marker_timezone", "America/New_York"))
             # Year not in log — use current year
             year  = datetime.now().year
             naive = datetime.strptime(

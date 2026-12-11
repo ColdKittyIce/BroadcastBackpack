@@ -24,8 +24,10 @@ from config import (
 from audio   import AudioManager, RecorderManager, MicManager, MicProcessor
 from ui_midi_learn import flash_widget
 from network import NetworkMonitor, DiscordWebhook, MicroSIPListener
+from voipms  import VoipMsClient
 from streaming import StreamEngine, StreamState
 from analytics import AnalyticsManager
+from prankcast_api import StatusPoller, ChatPoller
 
 # ── DnD ───────────────────────────────────────────────────────────
 try:
@@ -103,6 +105,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         self.net      = NetworkMonitor(STREAM_HOST, STREAM_PORT)
         self.microsip = MicroSIPListener(self)
         self.discord  = DiscordWebhook()
+        self.voipms   = VoipMsClient()
 
         # ── Streaming + Analytics ─────────────────────────────────
         self.stream    = StreamEngine(self.cfg.config)
@@ -139,10 +142,8 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         self._undo_stack:  list = []
 
         # ── Window ────────────────────────────────────────────────
-        w = self.cfg.config.get("window_width",  1600)
-        h = self.cfg.config.get("window_height",  960)
         self.title(f"{APP_NAME}  v{VERSION}")
-        self.geometry(f"{w}x{h}")
+        self._restore_window_geometry()
         self.minsize(1100, 700)
         self.configure(bg=C["bg"])
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -193,6 +194,24 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         # ── Network monitor ───────────────────────────────────────
         self.net.start(on_change=self._on_net_change)
         self.microsip.start()
+
+        # ── Prankcast API (status badge + live chat logging) ─────
+        # Pollers run on their own threads; every callback is bounced
+        # onto the UI thread with .after(0, ...) before touching widgets.
+        self._pc_live_seen       = False
+        self._pc_mismatch_count  = 0
+        self._pc_mismatch_warned = False
+        self._pc_chat_count      = 0
+        self.pc_status = StatusPoller(
+            get_handle=lambda: self.cfg.config.get("prankcast_username", ""),
+            get_token=lambda: self.cfg.config.get("prankcast_api_token", ""),
+            on_update=lambda res: self.after(0, self._on_pc_status, res))
+        self.pc_chat = ChatPoller(
+            get_token=lambda: self.cfg.config.get("prankcast_api_token", ""),
+            on_messages=lambda msgs: self.after(0, self._on_pc_chat, msgs),
+            on_error=lambda text, fatal: self.after(
+                0, self._on_pc_chat_error, text, fatal))
+        self.apply_prankcast_settings()
 
         # ── Timers ───────────────────────────────────────────────
         self.after(500,  self._tick_live)
@@ -341,6 +360,27 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
 
     # ── Live / broadcast ──────────────────────────────────────────
 
+    def _update_local_record_btn(self, is_recording: bool):
+        """Reflect local/backup-recording state on the header's record
+        indicator IF the header actually implements an updater for it.
+
+        The header currently has no dedicated local-record status
+        button — update_local_record_btn was referenced from three
+        places but never existed on HeaderFrame, so calling it raised
+        AttributeError. In _end_live that call sat *before* the
+        Post-Show dialog with no try/except, so whenever backup
+        recording was running, ending the show threw here and the
+        Post-Show dialog never appeared. Routing every call through
+        this guard means a missing header method can never again block
+        show start/end; if a real indicator button is added later,
+        this lights it up automatically with no further changes."""
+        fn = getattr(self.header, "update_local_record_btn", None)
+        if callable(fn):
+            try:
+                fn(is_recording)
+            except Exception as e:
+                log.warning("main.py:_update_local_record_btn: %s", e)
+
     def toggle_local_record(self):
         """The header's Record button, under GO LIVE — records a show
         locally to a rotating-chunk MP3, completely independent of
@@ -352,7 +392,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
                 self.backup_recorder.stop()
             else:
                 self.backup_recorder.start()
-            self.header.update_local_record_btn(
+            self._update_local_record_btn(
                 self.backup_recorder.is_running())
         except Exception as e:
             log.warning("main.py:toggle_local_record: %s", e)
@@ -403,10 +443,20 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         self.header.set_on_air(True)
         self.right_panel.session_log.log_live_start()
 
+        # Prankcast API — reset per-show state, start chat logging
+        self._pc_live_seen       = False
+        self._pc_mismatch_count  = 0
+        self._pc_mismatch_warned = False
+        self._pc_chat_count      = 0
+        try:
+            self.apply_prankcast_settings()
+        except Exception as e:
+            log.warning("main.py:_begin_live prankcast: %s", e)
+
         if self.cfg.config.get("backup_recording_enabled", False):
             try:
                 self.backup_recorder.start()
-                self.header.update_local_record_btn(True)
+                self._update_local_record_btn(True)
             except Exception as e:
                 log.warning("main.py:_begin_live backup_recorder: %s", e)
 
@@ -423,6 +473,20 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
                 self.cfg.config.get("discord_webhook",""),
                 self.cfg.config.get("discord_message",""),
                 self.cfg.config.get("prankcast_url",""))
+
+        # VoIP.ms show-line routing automation
+        try:
+            if self.cfg.config.get("voipms_enabled", False):
+                self.voipms.set_routing(
+                    self.cfg.config.get("voipms_api_username", ""),
+                    self.cfg.config.get("voipms_api_password", ""),
+                    self.cfg.config.get("voipms_did", ""),
+                    self.cfg.config.get("voipms_live_routing", ""),
+                    on_result=lambda ok, msg: self.after(
+                        0, self._voipms_on_result, ok, msg, True))
+        except Exception as e:
+            log.warning("main.py:_begin_live voipms: %s", e)
+
         log.info("LIVE started")
 
     def _end_live(self):
@@ -432,29 +496,90 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             self.after_cancel(self._stream_failsafe_job)
             self._stream_failsafe_job = None
 
+        # VoIP.ms show-line routing automation
+        try:
+            if self.cfg.config.get("voipms_enabled", False):
+                self.voipms.set_routing(
+                    self.cfg.config.get("voipms_api_username", ""),
+                    self.cfg.config.get("voipms_api_password", ""),
+                    self.cfg.config.get("voipms_did", ""),
+                    self.cfg.config.get("voipms_offline_routing", ""),
+                    on_result=lambda ok, msg: self.after(
+                        0, self._voipms_on_result, ok, msg, False))
+        except Exception as e:
+            log.warning("main.py:_end_live voipms: %s", e)
+
         dur_str   = (f"{self._live_h:02d}:"
                      f"{self._live_m:02d}:"
                      f"{self._live_s:02d}")
         elapsed_s = (time.monotonic() - self._live_start
                      if self._live_start else 0)
-        self.header.set_on_air(False)
-        self.right_panel.session_log.log_live_end(dur_str)
+
+        # Each end-of-show cleanup step is guarded individually so that
+        # one failure can't prevent the Post-Show dialog from appearing.
+        # The dialog is the thing the host actually needs at end of show
+        # (title/description to post, marker export, archive) — it must
+        # be the one step that always fires. A prior bug where an
+        # undefined header method threw here silently swallowed the
+        # whole back half of this method, including the dialog.
+        try:
+            self.header.set_on_air(False)
+        except Exception as e:
+            log.warning("main.py:_end_live set_on_air: %s", e)
+        try:
+            self.right_panel.session_log.log_live_end(dur_str)
+        except Exception as e:
+            log.warning("main.py:_end_live log_live_end: %s", e)
         self._live_h = self._live_m = self._live_s = 0
-        self.header.update_live(0, 0, 0)
+        try:
+            self.header.update_live(0, 0, 0)
+        except Exception as e:
+            log.warning("main.py:_end_live update_live: %s", e)
+
+        # Prankcast API — stop chat logging, note the count, refresh badge
+        try:
+            self.pc_chat.stop()
+            if self._pc_chat_count:
+                self.right_panel.session_log.log_event(
+                    f"💬 {self._pc_chat_count} chat message(s) logged "
+                    f"this show")
+            self.after(8000, self.pc_status.check_now)
+        except Exception as e:
+            log.warning("main.py:_end_live prankcast: %s", e)
 
         # Stop stream
-        threading.Thread(target=self.stream.stop, daemon=True).start()
+        try:
+            threading.Thread(target=self.stream.stop, daemon=True).start()
+        except Exception as e:
+            log.warning("main.py:_end_live stream stop: %s", e)
 
-        if self.backup_recorder.is_running():
-            threading.Thread(target=self.backup_recorder.stop,
-                             daemon=True).start()
-            self.header.update_local_record_btn(False)
+        try:
+            if self.backup_recorder.is_running():
+                threading.Thread(target=self.backup_recorder.stop,
+                                 daemon=True).start()
+                self._update_local_record_btn(False)
+        except Exception as e:
+            log.warning("main.py:_end_live backup_recorder: %s", e)
 
         # Analytics
-        self.analytics.end_show(elapsed_s)
+        try:
+            self.analytics.end_show(elapsed_s)
+        except Exception as e:
+            log.warning("main.py:_end_live end_show: %s", e)
 
         log.info(f"LIVE ended — {dur_str}")
         self._show_post_dialog(dur_str)
+
+    def _voipms_on_result(self, success: bool, message: str, live: bool):
+        """Callback for VoIP.ms show-line routing updates — always runs
+        on the main thread via .after()."""
+        if success:
+            self.header.set_show_line_status("live" if live else "offline")
+            self.right_panel.session_log.log_event(message)
+        else:
+            self.header.set_show_line_status("error")
+            self.right_panel.session_log.log_event(f"⚠ {message}")
+            self.toast.show(message, level="warning")
 
     def _tick_live(self):
         if self._live and self._live_start:
@@ -472,6 +597,99 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         return (f"{self._live_h:02d}:"
                 f"{self._live_m:02d}:"
                 f"{self._live_s:02d}")
+
+    # ── Prankcast API ─────────────────────────────────────────────
+
+    def apply_prankcast_settings(self):
+        """Start/stop the status badge and chat logging to match
+        Settings. Safe to call any time (startup, GO LIVE, Settings
+        save)."""
+        c = self.cfg.config
+        if c.get("prankcast_status_badge_enabled", True):
+            self.pc_status.start()
+        else:
+            self.pc_status.stop()
+            self.header.set_prankcast_status("disabled")
+
+        want_chat = (self._live
+                     and c.get("prankcast_chat_log_enabled", True)
+                     and bool(c.get("prankcast_api_token", "").strip()))
+        if want_chat and not self.pc_chat.is_running():
+            self.pc_chat.start(from_now=True)
+            log.info("Prankcast chat logging started")
+        elif not want_chat and self.pc_chat.is_running():
+            self.pc_chat.stop()
+            log.info("Prankcast chat logging stopped")
+
+    def _on_pc_status(self, res: dict):
+        """Status API result — runs on the UI thread."""
+        if not self.cfg.config.get("prankcast_status_badge_enabled", True):
+            return
+        if not res.get("ok"):
+            self.header.set_prankcast_status("error")
+            return
+        if res["live"]:
+            self._pc_mismatch_count = 0
+            self.header.set_prankcast_status("live", res.get("listeners", 0))
+            if self._live and not self._pc_live_seen:
+                self._pc_live_seen = True
+                title = res.get("title", "")
+                self.right_panel.session_log.log_event(
+                    "✅ Prankcast shows you live"
+                    + (f" — {title}" if title else ""))
+            return
+        # Prankcast says off air.
+        live_for = (time.monotonic() - self._live_start
+                    if (self._live and self._live_start) else 0)
+        if self._live and live_for > 60:
+            # Give Prankcast a minute to catch up after GO LIVE, then
+            # warn once if two checks in a row still say off air.
+            self._pc_mismatch_count += 1
+            self.header.set_prankcast_status("mismatch")
+            if self._pc_mismatch_count >= 2 and not self._pc_mismatch_warned:
+                self._pc_mismatch_warned = True
+                msg = "Prankcast doesn't show you live — check the stream"
+                self.right_panel.session_log.log_event(f"⚠ {msg}")
+                try:
+                    self.toast.show(msg, level="warning")
+                except Exception as e:
+                    log.warning("main.py:_on_pc_status toast: %s", e)
+        else:
+            self.header.set_prankcast_status("offline")
+
+    def _on_pc_chat(self, msgs: list):
+        """New chat messages — runs on the UI thread."""
+        if not self._live:
+            return
+        sl = self.right_panel.session_log
+        for m in msgs:
+            try:
+                if m.get("type") == "server":
+                    continue                   # room notices, not chat
+                a  = m.get("author") or {}
+                rt = m.get("reply_to")
+                sl.log_chat(
+                    a.get("name") or "?",
+                    m.get("text") or "",
+                    kind=("bot" if (m.get("type") == "bot"
+                                    or a.get("is_bot")) else "message"),
+                    reply_to=(rt.get("name", "")
+                              if isinstance(rt, dict) else ""),
+                    whisper=bool(m.get("whisper")),
+                    image=bool(m.get("image_url")))
+                self._pc_chat_count += 1
+            except Exception as e:
+                log.warning("main.py:_on_pc_chat: %s", e)
+
+    def _on_pc_chat_error(self, text: str, fatal: bool):
+        log.warning(text)
+        if self._live:
+            self.right_panel.session_log.log_event(f"⚠ {text}")
+        if fatal:
+            try:
+                self.toast.show(text, level="warning")
+            except Exception as e:
+                log.warning("main.py:_on_pc_chat_error toast: %s", e)
 
     # ── Post-show dialog ──────────────────────────────────────────
 
@@ -898,6 +1116,17 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             return
         self.midi.clear_bindings()
         self._led_last_sent.clear()
+        # Physically blank every pad/button LED before rebinding. Without
+        # this, switching from Mirror mode to Custom mode (or back) left
+        # stale LEDs lit on any pad that isn't part of the new mode's
+        # mappings — clear_bindings() only drops the press handlers, and
+        # _led_last_sent.clear() only resets our own "last sent" cache,
+        # neither of which sends an actual off command to the hardware.
+        # The periodic LED tick only ever touches pads it has a mapping
+        # for, so an unmapped pad left lit here would otherwise never
+        # get turned off again.
+        self.midi.all_pads_off()
+        self.midi.all_buttons_off()
 
         from midi import PAD_NOTE_MIN, PAD_NOTE_MAX
 
@@ -1398,9 +1627,16 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             log.warning("main.py:_hotkey_recorder_fx(%s): %s", key, e)
 
     def _hotkey_countdown_toggle(self):
-        """Toggle countdown."""
+        """Toggle countdown: stop it if running, otherwise start it from
+        the MM:SS field. Previously called self.header._countdown_start_stop(),
+        which never existed on HeaderFrame — the countdown control lives
+        on the app (start_countdown/stop_countdown), so the hotkey was
+        silently doing nothing."""
         try:
-            self.header._countdown_start_stop()
+            if self._cd_running:
+                self.stop_countdown()
+            else:
+                self.start_countdown()
         except Exception as e:
             log.warning("main.py:_hotkey_countdown_toggle: %s", e)
 
@@ -1517,13 +1753,139 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         
         log.info("Theme refreshed without restart")
 
+    # ── Window size / position memory ─────────────────────────────
+    # Saves where the window was, how big, and whether it was maximized,
+    # then restores exactly that on launch. Previously only width and
+    # height were saved and no position, so a near-full-screen window
+    # got dropped wherever Windows chose and its bottom ended up behind
+    # the taskbar. Everything here is in real screen pixels (winfo_* and
+    # the raw Tk wm_geometry call), so CustomTkinter's display scaling
+    # can't make the window drift in size between launches.
+
+    _TITLEBAR_ALLOWANCE = 40   # room for the Windows title bar + border
+
+    @staticmethod
+    def _work_area_at(x, y):
+        """(left, top, right, bottom) of the usable area (screen minus
+        taskbar) of the monitor containing point (x, y). Returns None if
+        that point isn't on any connected monitor, or off Windows."""
+        if sys.platform != "win32":
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD),
+                            ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT),
+                            ("dwFlags", wintypes.DWORD)]
+
+            user32 = ctypes.windll.user32
+            user32.MonitorFromPoint.restype = wintypes.HMONITOR
+            user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            hmon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 0)
+            if not hmon:                      # 0 = MONITOR_DEFAULTTONULL
+                return None
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                return None
+            r = mi.rcWork
+            return (r.left, r.top, r.right, r.bottom)
+        except Exception as e:
+            log.warning("main.py:_work_area_at: %s", e)
+            return None
+
+    def _primary_work_area(self):
+        area = self._work_area_at(0, 0)
+        if area:
+            return area
+        return (0, 0, self.winfo_screenwidth(), self.winfo_screenheight())
+
+    def _restore_window_geometry(self):
+        cfg = self.cfg.config
+        try:
+            w = int(cfg.get("window_width", 1600))
+            h = int(cfg.get("window_height", 960))
+            x = cfg.get("window_x")
+            y = cfg.get("window_y")
+            maximized = bool(cfg.get("window_maximized", False))
+
+            area = None
+            if x is not None and y is not None:
+                # Must be on a monitor that's still connected — check
+                # a point just inside the window's top-left corner.
+                area = self._work_area_at(int(x) + 20, int(y) + 20)
+            placed = area is not None
+            if not placed:
+                area = self._primary_work_area()
+            left, top, right, bottom = area
+            avail_w = right - left
+            avail_h = bottom - top - self._TITLEBAR_ALLOWANCE
+
+            # Never bigger than the usable screen.
+            w = max(1100, min(w, avail_w))
+            h = max(700,  min(h, avail_h))
+
+            if placed:
+                x = int(x); y = int(y)
+            else:
+                # First run, or saved spot is on a monitor that's gone:
+                # center on the main screen.
+                x = left + (avail_w - w) // 2
+                y = top + max(0, (avail_h - h) // 2)
+
+            # Keep the whole window, title bar included, on screen.
+            x = max(left, min(x, right - w))
+            y = max(top,  min(y, bottom - h - self._TITLEBAR_ALLOWANCE))
+
+            tk.Wm.wm_geometry(self, f"{w}x{h}+{x}+{y}")
+            if maximized:
+                self.after(50, lambda: tk.Wm.wm_state(self, "zoomed"))
+        except Exception as e:
+            log.warning("main.py:_restore_window_geometry: %s", e)
+            try:
+                tk.Wm.wm_geometry(self, "1600x960")
+            except Exception:
+                pass
+
+    def _save_window_geometry(self):
+        """Record maximized state, and — only while the window is in its
+        normal (not maximized/minimized) state — its size and position.
+        That way un-maximizing later returns to your last normal size."""
+        try:
+            state = tk.Wm.wm_state(self)
+            self.cfg.config["window_maximized"] = (state == "zoomed")
+            if state == "normal":
+                # wm_geometry gives the content size plus the position of
+                # the OUTER frame — the same thing wm_geometry sets on
+                # restore. (winfo_x/y measure from below the title bar,
+                # which would make the window creep down every launch.)
+                import re
+                # Tk writes e.g. "1600x960+120+40" or "1600x960+-8+-8"
+                # (a "+" then a possibly negative number).
+                m = re.match(r"(\d+)x(\d+)([+-])(-?\d+)([+-])(-?\d+)",
+                             tk.Wm.wm_geometry(self))
+                if m:
+                    self.cfg.config["window_width"]  = int(m.group(1))
+                    self.cfg.config["window_height"] = int(m.group(2))
+                    # "-" would mean "measured from the right/bottom
+                    # edge" — Tk doesn't report that on Windows, but if
+                    # it ever does, skip saving the position rather than
+                    # save it wrong.
+                    if m.group(3) == "+" and m.group(5) == "+":
+                        self.cfg.config["window_x"] = int(m.group(4))
+                        self.cfg.config["window_y"] = int(m.group(6))
+        except Exception as e:
+            log.warning("main.py:_save_window_geometry: %s", e)
+
     # ── Config autosave ───────────────────────────────────────────
 
     def _autosave_config(self):
         try:
             self.bottom.notes.save_all()
-            self.cfg.config["window_width"]  = self.winfo_width()
-            self.cfg.config["window_height"] = self.winfo_height()
+            self._save_window_geometry()
             self.cfg.save()
         except Exception as e:
             log.warning(f"Autosave: {e}")
@@ -1666,6 +2028,12 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
             self._end_live()
 
         try:
+            self.pc_chat.stop()
+            self.pc_status.stop()
+        except Exception as e:
+            log.warning("main.py:_on_close prankcast: %s", e)
+
+        try:
             self.bottom.notes.save_all()
         except Exception as e:
             log.warning("main.py:_on_close: %s", e)
@@ -1675,8 +2043,7 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
         except Exception as e:
             log.warning("main.py:_on_close queue save: %s", e)
             pass
-        self.cfg.config["window_width"]  = self.winfo_width()
-        self.cfg.config["window_height"] = self.winfo_height()
+        self._save_window_geometry()
         self.cfg.save()
 
         if HAS_KEYBOARD:
@@ -1748,38 +2115,37 @@ class IceCatApp(ctk.CTk if not HAS_DND else TkinterDnD.Tk):
 # ENTRY POINT
 # ═══════════════════════════════════════════════════════════════
 
-def _fix_path_spaces():
-    """Auto-rename the app folder if it contains spaces — MicroSIP hook won't fire otherwise."""
+def _install_call_hook():
+    """Keep a copy of call_hook.py in the app data folder
+    (%USERPROFILE%\\BroadcastBackpack), whose path has no spaces.
+
+    MicroSIP can't run a hook from a path containing spaces, even when
+    it's quoted. This used to be handled by copying the entire app
+    folder to an underscored name and relaunching from there on every
+    start, which left two copies of the app that silently overwrote
+    each other. Now only the small hook script is copied, the app runs
+    from wherever it lives, and the MicroSIP wizard points MicroSIP at
+    this copy. Refreshed on each launch so it never goes stale."""
     import shutil
-    app_dir = Path(__file__).resolve().parent
-    if " " not in str(app_dir):
-        return  # no spaces, nothing to do
-    new_dir = app_dir.parent / app_dir.name.replace(" ", "_")
-    if new_dir == app_dir:
-        return
     try:
-        shutil.copytree(str(app_dir), str(new_dir), dirs_exist_ok=True)
-        import subprocess, sys
-        # Relaunch from new location then exit this instance.
-        # Frozen (PyInstaller) builds can exec the .exe directly; a
-        # plain script must be run through the Python interpreter or
-        # Windows can't execute the .py file (WinError 193).
-        if getattr(sys, "frozen", False):
-            new_target = new_dir / Path(sys.argv[0]).name
-            cmd = [str(new_target)] + sys.argv[1:]
-        else:
-            new_target = new_dir / Path(__file__).name
-            cmd = [sys.executable, str(new_target)] + sys.argv[1:]
-        subprocess.Popen(cmd, cwd=str(new_dir))
-        sys.exit(0)
+        src = Path(__file__).resolve().parent / "call_hook.py"
+        dst = DATA_DIR / "call_hook.py"
+        if not src.exists():
+            return
+        if (not dst.exists()
+                or dst.read_bytes() != src.read_bytes()):
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(src), str(dst))
+            log.info("Installed MicroSIP call hook at %s", dst)
     except Exception as e:
-        log.warning("Could not relocate app folder to '%s': %s — MicroSIP hook may not fire", new_dir, e)
+        log.warning("main.py:_install_call_hook: %s", e)
 
 
 def main():
-    _fix_path_spaces()
     _setup_logging()
     log.info(f"Starting {APP_NAME} v{VERSION}")
+    log.info("Running from: %s", Path(__file__).resolve().parent)
+    _install_call_hook()
 
     try:
         app = IceCatApp()

@@ -4,15 +4,17 @@ Clean-slate rewrite. Handles all app constants, colour themes,
 default config values, and the ConfigManager persistence layer.
 """
 
-import json, shutil, copy, os
+import json, shutil, copy, os, threading, logging
 from pathlib import Path
 from datetime import datetime
 
+log = logging.getLogger("icecat.config")
+
 # ── Version ──────────────────────────────────────────────────────
-VERSION       = "6.2.0"
+VERSION       = "6.3.0"
 APP_NAME      = "Broadcast Backpack"
-SHOW_NAME     = "The Chill With IceCat"
-PRANKCAST_URL = "https://prankcast.com/icecat"
+SHOW_NAME     = "My Show"
+PRANKCAST_URL = "https://prankcast.com"
 STREAM_HOST   = "broadcast.dialtribe.com"
 STREAM_PORT   = 80
 
@@ -281,11 +283,11 @@ DEFAULT_CONFIG = {
     "bg_color":             "#F0F0F0",
 
     # Show profile
-    "show_name":            "The Chill With IceCat",
+    "show_name":            "My Show",
     "episode_number":       1,
-    "title_template":       "The Chill Episode {n} — {date}",
+    "title_template":       "Episode {n} — {date}",
     "prankcast_url":        PRANKCAST_URL,
-    "prankcast_username":   "icecat",
+    "prankcast_username":   "",
     "segue_enabled":        False,
     "segue_threshold_db":   -30.0,
     "segue_window_pct":     5.0,
@@ -392,20 +394,35 @@ DEFAULT_CONFIG = {
 
     # Websites
     "websites": [
-        {"label": "Prankcast",  "url": "https://prankcast.com/icecat"},
+        {"label": "Prankcast",  "url": "https://prankcast.com"},
         {"label": "Radio.co",   "url": "https://radio.co"},
         {"label": "TuneIn",     "url": "https://tunein.com"},
     ],
 
     # Discord
     "discord_webhook":      "",
-    "discord_message":      "🧊 IceCat is LIVE on Prankcast! {url}",
+    "discord_message":      "🔴 We're LIVE on Prankcast! {url}",
     "discord_enabled":      False,
+
+    # Prankcast API (Dec 2026) — token from Prankcast → Settings →
+    # Developers → API token. Chat logging needs the token; the live
+    # badge works without one (token just makes it refresh faster).
+    "prankcast_api_token":            "",
+    "prankcast_chat_log_enabled":     True,
+    "prankcast_status_badge_enabled": True,
+
+    # VoIP.ms — show-line routing automation
+    "voipms_enabled":         False,
+    "voipms_api_username":    "",
+    "voipms_api_password":    "",
+    "voipms_did":             "",
+    "voipms_live_routing":    "",   # e.g. "queue:7"
+    "voipms_offline_routing": "",   # e.g. "ivr:3"
 
     # Snippets (kept for copy-paste blocks)
     "snippets": [
-        {"label": "Prankcast Link", "text": "https://prankcast.com/icecat"},
-        {"label": "Patreon",        "text": "Support the show: https://patreon.com/icecat"},
+        {"label": "Prankcast Link", "text": "https://prankcast.com/your-username"},
+        {"label": "Support Link",   "text": "Support the show: (your link here)"},
     ],
 
     # Browser preference
@@ -458,7 +475,7 @@ DEFAULT_CONFIG = {
     "analytics_enabled":     True,
 
     # Marker export
-    "marker_timezone":       "America/Detroit",
+    "marker_timezone":       "America/New_York",
 }
 
 
@@ -473,6 +490,11 @@ class ConfigManager:
                   AUTOSAVE_DIR, LOG_DIR, ANALYTICS_DIR, MARKERS_DIR,
                   BACKUP_RECORDINGS_DIR]:
             d.mkdir(parents=True, exist_ok=True)
+        # Serializes save() across threads. save() is called from ~74
+        # sites including background workers (e.g. the loudness analyzer
+        # thread writing loudness_cache), so two threads could otherwise
+        # interleave writes to config.json and leave it truncated/corrupt.
+        self._save_lock = threading.Lock()
         self.config = self._load()
 
     # ── Load / save ───────────────────────────────────────────────
@@ -491,11 +513,28 @@ class ConfigManager:
         return copy.deepcopy(DEFAULT_CONFIG)
 
     def save(self):
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.config, f, indent=2)
-        except Exception as e:
-            print(f"Config save error: {e}")
+        # Lock + atomic write. The lock stops concurrent saves from
+        # different threads interleaving. The temp-then-replace pattern
+        # means config.json is never left half-written even if the app
+        # is killed mid-save: os.replace is atomic on the same
+        # filesystem, so readers always see either the complete old file
+        # or the complete new one — never a truncated JSON that fails to
+        # load on next launch (which would silently reset settings).
+        with self._save_lock:
+            tmp = f"{CONFIG_FILE}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.config, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, CONFIG_FILE)
+            except Exception as e:
+                print(f"Config save error: {e}")
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except Exception:
+                    pass
 
     def backup(self) -> str | None:
         """Manual backup — called from Settings dialog."""
@@ -571,8 +610,8 @@ class ConfigManager:
         # v4.1.0 new fields with safe defaults
         cfg.setdefault("show_name",         SHOW_NAME)
         cfg.setdefault("episode_number",    1)
-        cfg.setdefault("title_template",    "The Chill Episode {n} — {date}")
-        cfg.setdefault("prankcast_username", "icecat")
+        cfg.setdefault("title_template",    "Episode {n} — {date}")
+        cfg.setdefault("prankcast_username", "")
         cfg.setdefault("recorder_fx_settings",
                        copy.deepcopy(DEFAULT_RECORDER_FX))
         cfg.setdefault("button_custom",     {})
@@ -619,13 +658,19 @@ class ConfigManager:
     # ── Soundboard helpers ────────────────────────────────────────
 
     def bank_range(self, bank_idx: int) -> tuple[int, int]:
+        """Return (start_abs_index, slot_count) for a bank. If bank_idx
+        is out of range (e.g. a stale MIDI slot mapping referencing a
+        bank that's since been deleted), returns a count of 0 rather
+        than silently pointing at bank 0's slots — every caller guards
+        with `0 <= slot < count`, so a 0 count makes the bad reference
+        reject cleanly instead of triggering the wrong sound."""
         start = 0
         for i, g in enumerate(self.config["soundboard_groups"]):
             size = g.get("rows", 2) * g.get("cols", 8)
             if i == bank_idx:
                 return start, size
             start += size
-        return 0, 16
+        return start, 0
 
     def bank_of_slot(self, abs_idx: int) -> tuple[int, int]:
         """Reverse of bank_range: given an absolute soundboard slot index,
@@ -685,7 +730,7 @@ class ConfigManager:
     def format_title(self, duration_str: str = "") -> str:
         """Render title template with current episode number and date."""
         tmpl = self.config.get(
-            "title_template", "The Chill Episode {n} — {date}")
+            "title_template", "Episode {n} — {date}")
         n    = self.config.get("episode_number", 1)
         date = datetime.now().strftime("%B %d, %Y")
         return (tmpl

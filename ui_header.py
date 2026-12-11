@@ -1152,6 +1152,32 @@ class HeaderFrame(ctk.CTkFrame):
             text_color=C["text_dim"])
         self.onair_lbl.place(relx=0.5, rely=0.5, anchor="center")
 
+        # Show-line routing status (VoIP.ms)
+        self.showline_frame = ctk.CTkFrame(
+            mid, width=140, height=36, corner_radius=6, fg_color=C["surface"])
+        self.showline_frame.pack(side="left", padx=(0, 6))
+        self.showline_frame.pack_propagate(False)
+        self.showline_lbl = ctk.CTkLabel(
+            self.showline_frame, text="Show Line: —",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            text_color=C["text_dim"])
+        self.showline_lbl.place(relx=0.5, rely=0.5, anchor="center")
+
+        # Prankcast's own live status (status API) — what listeners see
+        self.pc_frame = ctk.CTkFrame(
+            mid, width=128, height=36, corner_radius=6, fg_color=C["surface"])
+        self.pc_frame.pack(side="left", padx=(0, 6))
+        self.pc_frame.pack_propagate(False)
+        self.pc_lbl = ctk.CTkLabel(
+            self.pc_frame, text="Prankcast: —",
+            font=ctk.CTkFont("Segoe UI", 11, "bold"),
+            text_color=C["text_dim"])
+        self.pc_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        add_tooltip(self.pc_frame,
+                    "Prankcast's own live status, checked every 20–45s.\n"
+                    "Green = Prankcast shows you live (with listener count).\n"
+                    "Red = you're live here but Prankcast isn't showing it.")
+
         # LIVE timer block
         live_blk = ctk.CTkFrame(mid, fg_color="transparent")
         live_blk.pack(side="left", padx=(0, 6))
@@ -1658,6 +1684,58 @@ class HeaderFrame(ctk.CTkFrame):
                 text=c.get("label","GO LIVE") or "GO LIVE",
                 fg_color=c.get("color",C["blue"]) or C["blue"])
 
+    def set_show_line_status(self, state: str):
+        """
+        state: 'live'    -> routed to the Queue, show is taking calls
+               'offline' -> routed to the IVR, normal/off-show state
+               'error'   -> last routing update failed
+        """
+        if state == "live":
+            self.showline_lbl.configure(text="Show Line: LIVE",
+                                         text_color=C["red"])
+            self.showline_frame.configure(fg_color="#3a0808")
+        elif state == "error":
+            self.showline_lbl.configure(text="Show Line: ERROR",
+                                         text_color=C["amber"])
+            self.showline_frame.configure(fg_color=C["surface"])
+        else:
+            self.showline_lbl.configure(text="Show Line: IVR",
+                                         text_color=C["text_dim"])
+            self.showline_frame.configure(fg_color=C["surface"])
+
+    def set_prankcast_status(self, state: str, listeners: int = 0):
+        """
+        state: 'live'     -> Prankcast shows you on air (green, listeners)
+               'offline'  -> Prankcast shows you off air (dim)
+               'mismatch' -> you're live here, Prankcast says you aren't
+               'error'    -> couldn't reach the status API
+               'disabled' -> badge turned off in Settings
+        """
+        try:
+            if state == "live":
+                self.pc_lbl.configure(
+                    text=f"Prankcast ● {listeners}🎧",
+                    text_color=C["green"])
+                self.pc_frame.configure(fg_color="#08300f")
+            elif state == "mismatch":
+                self.pc_lbl.configure(text="Prankcast: NOT LIVE",
+                                      text_color=C["red"])
+                self.pc_frame.configure(fg_color="#3a0808")
+            elif state == "error":
+                self.pc_lbl.configure(text="Prankcast: ?",
+                                      text_color=C["amber"])
+                self.pc_frame.configure(fg_color=C["surface"])
+            elif state == "disabled":
+                self.pc_lbl.configure(text="Prankcast: off",
+                                      text_color=C["text_dim"])
+                self.pc_frame.configure(fg_color=C["surface"])
+            else:
+                self.pc_lbl.configure(text="Prankcast: off air",
+                                      text_color=C["text_dim"])
+                self.pc_frame.configure(fg_color=C["surface"])
+        except Exception as e:
+            log.warning("ui_header.py:set_prankcast_status: %s", e)
+
     def set_connecting(self):
         """Show a connecting state while waiting for stream."""
         self.onair_lbl.configure(text="● CONNECTING",
@@ -1944,7 +2022,7 @@ class MenuBarFrame(ctk.CTkFrame):
 
         import webbrowser
         prankcast_url = self.app.cfg.config.get(
-            "prankcast_url", "https://prankcast.com/icecat")
+            "prankcast_url", "https://prankcast.com")
 
         m.add_command(label=f"ℹ  {APP_NAME}  v{VERSION}",
                       state="disabled")
@@ -1978,7 +2056,7 @@ class MenuBarFrame(ctk.CTkFrame):
                     f"help.html not found at:\n{html_path}")
                 return
             win = _ctk.CTkToplevel(self)
-            win.title("IceCat Show Companion — Help Guide")
+            win.title("Broadcast Backpack — Help Guide")
             win.geometry("1020x720")
             win.configure(fg_color="#ffffff")
             win.lift()
@@ -1986,7 +2064,7 @@ class MenuBarFrame(ctk.CTkFrame):
             tb = _ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
             tb.pack(fill="x")
             _ctk.CTkLabel(tb,
-                text="📖  IceCat Show Companion — Help Guide",
+                text="📖  Broadcast Backpack — Help Guide",
                 font=_ctk.CTkFont("Segoe UI", 12, "bold"),
                 text_color="#1f2937"
             ).pack(side="left", padx=12, pady=8)

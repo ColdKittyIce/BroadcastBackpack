@@ -967,8 +967,29 @@ class MicroSIPWizard(ctk.CTkToplevel):
         import sys
         return sys.executable
 
+    @staticmethod
+    def _short_path(path: str) -> str:
+        """Windows 8.3 short form of a path (e.g. PYTHON~1), which never
+        contains spaces. Returns the path unchanged if Windows has no
+        short name for it (some drives have short names turned off)."""
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            n = ctypes.windll.kernel32.GetShortPathNameW(
+                str(path), buf, len(buf))
+            if 0 < n < len(buf):
+                return buf.value
+        except Exception as e:
+            log.warning("ui_dialogs.py:_short_path: %s", e)
+        return str(path)
+
     def _detect_hook(self) -> str:
-        # Look next to this script file
+        # Prefer the copy the app keeps in its data folder
+        # (%USERPROFILE%\\BroadcastBackpack) — that path has no spaces,
+        # so MicroSIP can run it no matter where the app folder lives.
+        installed = DATA_DIR / "call_hook.py"
+        if installed.exists():
+            return str(installed)
         here = Path(__file__).parent / "call_hook.py"
         if here.exists():
             return str(here)
@@ -1038,17 +1059,32 @@ class MicroSIPWizard(ctk.CTkToplevel):
                 "Please fill in both the Python path and the hook script path.")
             return
 
-        # Check for spaces — MicroSIP won't fire hooks with spaces in the path
+        # MicroSIP won't fire a hook with spaces in its path, even quoted.
+        # Fix it automatically where possible: use the app's own copy in
+        # the data folder, or Windows' short (8.3) form of the path.
         hook_clean = hook.strip('"')
+        if " " in hook_clean:
+            installed = DATA_DIR / "call_hook.py"
+            if installed.exists() and " " not in str(installed):
+                hook_clean = str(installed)
+            else:
+                hook_clean = self._short_path(hook_clean)
+        py_clean = py.strip('"')
+        if " " in py_clean:
+            py_clean = self._short_path(py_clean)
+        self._hook_var.set(hook_clean)
+        self._py_var.set(py_clean)
+        self._do_preview()
+
         if " " in hook_clean:
             messagebox.showwarning(
                 "Path Contains Spaces",
                 f"The call_hook.py path contains spaces:\n\n"
                 f"  {hook_clean}\n\n"
-                f"MicroSIP cannot fire a hook with spaces in the path.\n\n"
-                f"The app should have auto-fixed this on startup.\n"
-                f"If you see this, move the folder to a path with no spaces\n"
-                f"and re-run the wizard.")
+                f"MicroSIP cannot fire a hook with spaces in the path,\n"
+                f"and Windows has no space-free short name for it.\n\n"
+                f"Restart Broadcast Backpack (it copies call_hook.py to\n"
+                f"{DATA_DIR}) and run this wizard again.")
             return
 
         if not Path(hook_clean).exists():
@@ -1157,34 +1193,31 @@ class SettingsWindow(ctk.CTkToplevel):
                   "Integrations", "About"]:
             tabs.add(n)
 
+        # Each tab is built inside its own try/except: if one tab fails
+        # (e.g. on a fresh install missing something it expects), that
+        # tab shows the error instead of the whole window going blank.
         import traceback as _tb
-        for _name, _fn, _tabname in [
-            ("Streaming",    self._tab_streaming,    "Streaming"),
-            ("Show",         self._tab_show,         "Show"),
-            ("Audio",        self._tab_audio,        "Audio"),
-            ("Soundboard",   self._tab_soundboard,   "Soundboard"),
-            ("Hotkeys",      self._tab_hotkeys,      "Hotkeys"),
-            ("MIDI",         self._tab_midi,         "MIDI"),
-            ("Websites",     self._tab_websites,     "Websites"),
-            ("Visual",       self._tab_visual,       "Visual"),
-            ("Integrations", self._tab_integrations, "Integrations"),
-            ("About",        self._tab_about,        "About"),
+        for _name, _fn in [
+            ("Streaming",    self._tab_streaming),
+            ("Show",         self._tab_show),
+            ("Audio",        self._tab_audio),
+            ("Soundboard",   self._tab_soundboard),
+            ("Hotkeys",      self._tab_hotkeys),
+            ("MIDI",         self._tab_midi),
+            ("Websites",     self._tab_websites),
+            ("Visual",       self._tab_visual),
+            ("Integrations", self._tab_integrations),
+            ("About",        self._tab_about),
         ]:
             try:
-                _fn(tabs.tab(_tabname))
-                _frame = tabs.tab(_tabname)
-                _frame.update_idletasks()
-                log.info(
-                    "SettingsWindow._build: tab '%s' built OK — "
-                    "%d children, frame size %dx%d",
-                    _name, len(_frame.winfo_children()),
-                    _frame.winfo_width(), _frame.winfo_height())
+                _fn(tabs.tab(_name))
             except Exception as e:
-                log.error("SettingsWindow._build: '%s' tab failed to build: %s\n%s",
-                          _name, e, _tb.format_exc())
+                log.error("SettingsWindow._build: '%s' tab failed to "
+                          "build: %s\n%s", _name, e, _tb.format_exc())
                 ctk.CTkLabel(
-                    tabs.tab(_tabname),
-                    text=f"⚠  This tab failed to load.\n{type(e).__name__}: {e}\n"
+                    tabs.tab(_name),
+                    text=f"⚠  This tab failed to load.\n"
+                         f"{type(e).__name__}: {e}\n"
                          f"See icecat.log for details.",
                     text_color=C["amber"], justify="left"
                 ).pack(padx=16, pady=16, anchor="w")
@@ -1432,7 +1465,7 @@ class SettingsWindow(ctk.CTkToplevel):
                      ).pack(padx=12, anchor="w")
         self._title_tmpl = ctk.StringVar(
             value=self.cfg.config.get(
-                "title_template", "The Chill Episode {n} — {date}"))
+                "title_template", "Episode {n} — {date}"))
         ctk.CTkEntry(sf, textvariable=self._title_tmpl,
                      width=500).pack(padx=12, anchor="w")
 
@@ -3674,6 +3707,50 @@ class SettingsWindow(ctk.CTkToplevel):
 
     # ── Integrations tab ──────────────────────────────────────────
 
+    def _test_prankcast(self):
+        """Check the status API and (with a token) the chat API, off
+        the UI thread, and report both results next to the button."""
+        import threading
+        from prankcast_api import fetch_status, fetch_chat
+        token  = self._pc_token.get().strip()
+        handle = (self.cfg.config.get("prankcast_username", "") or "").strip()
+        if not handle:
+            self._pc_test_lbl.configure(
+                text="Set your Prankcast username in the Show tab first",
+                text_color=C["amber"])
+            return
+        self._pc_test_lbl.configure(text="Testing…",
+                                    text_color=C["text_dim"])
+
+        def _work():
+            st = fetch_status(handle, token)
+            if st.get("ok"):
+                s_txt = (f"Status ✓ ({'LIVE' if st['live'] else 'off air'}"
+                         f"{', ' + st['refresh'] if st.get('refresh') else ''})")
+                ok = True
+            else:
+                s_txt, ok = f"Status ✗ {st.get('error','')}", False
+            if token:
+                ch = fetch_chat(token, limit=1)
+                if ch.get("ok"):
+                    c_txt = "Chat ✓"
+                else:
+                    c_txt, ok = f"Chat ✗ {ch.get('error','')}", False
+            else:
+                c_txt, ok = "Chat: no token", False
+            def _show():
+                try:
+                    self._pc_test_lbl.configure(
+                        text=f"{s_txt}   {c_txt}",
+                        text_color=C["green"] if ok else C["amber"])
+                except Exception:
+                    pass
+            try:
+                self.after(0, _show)
+            except Exception:
+                pass
+        threading.Thread(target=_work, daemon=True).start()
+
     def _tab_integrations(self, p):
         sf = ctk.CTkScrollableFrame(p, fg_color="transparent")
         sf.pack(fill="both", expand=True)
@@ -3697,9 +3774,110 @@ class SettingsWindow(ctk.CTkToplevel):
         self._discord_msg = ctk.StringVar(
             value=self.cfg.config.get(
                 "discord_message",
-                "🧊 IceCat is LIVE on Prankcast! {url}"))
+                "🔴 We're LIVE on Prankcast! {url}"))
         ctk.CTkEntry(sf, textvariable=self._discord_msg,
                      width=450).pack(padx=12, anchor="w")
+
+        ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
+            fill="x", padx=12, pady=(16, 8))
+
+        # Prankcast API — live chat into the session log + live badge
+        ctk.CTkLabel(sf, text="Prankcast API",
+                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                     text_color=C["amber"]).pack(
+                         padx=12, pady=(4, 2), anchor="w")
+        ctk.CTkLabel(sf,
+            text="Paste your token from Prankcast → Settings → Developers\n"
+                 "→ API token. Chat logging needs it; the live badge works\n"
+                 "without it (the token just makes it update faster).",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"],
+            justify="left").pack(padx=12, anchor="w")
+        self._lbl(sf, "API token:")
+        pc_row = ctk.CTkFrame(sf, fg_color="transparent")
+        pc_row.pack(padx=12, anchor="w", fill="x")
+        self._pc_token = ctk.StringVar(
+            value=self.cfg.config.get("prankcast_api_token", ""))
+        self._pc_token_entry = ctk.CTkEntry(
+            pc_row, textvariable=self._pc_token, width=330, show="*")
+        self._pc_token_entry.pack(side="left")
+        def _toggle_pc_show():
+            hidden = self._pc_token_entry.cget("show") == "*"
+            self._pc_token_entry.configure(show="" if hidden else "*")
+            _pc_show_btn.configure(text="Hide" if hidden else "Show")
+        _pc_show_btn = ctk.CTkButton(pc_row, text="Show", width=56,
+                                     height=28, fg_color=C["btn"],
+                                     command=_toggle_pc_show)
+        _pc_show_btn.pack(side="left", padx=(6, 0))
+        self._pc_chatlog_en = ctk.BooleanVar(
+            value=self.cfg.config.get("prankcast_chat_log_enabled", True))
+        ctk.CTkCheckBox(sf,
+            text="Log live chat into the session log while live",
+            variable=self._pc_chatlog_en,
+            fg_color=C["blue_mid"]).pack(padx=12, pady=(8, 0), anchor="w")
+        self._pc_badge_en = ctk.BooleanVar(
+            value=self.cfg.config.get("prankcast_status_badge_enabled",
+                                      True))
+        ctk.CTkCheckBox(sf,
+            text="Show Prankcast live badge in the header",
+            variable=self._pc_badge_en,
+            fg_color=C["blue_mid"]).pack(padx=12, pady=(4, 0), anchor="w")
+        pc_test_row = ctk.CTkFrame(sf, fg_color="transparent")
+        pc_test_row.pack(padx=12, pady=(6, 0), anchor="w", fill="x")
+        self._pc_test_lbl = ctk.CTkLabel(
+            pc_test_row, text="", font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"], justify="left")
+        ctk.CTkButton(pc_test_row, text="Test connection", width=140,
+                      height=28, fg_color=C["blue_mid"],
+                      command=self._test_prankcast).pack(side="left")
+        self._pc_test_lbl.pack(side="left", padx=(8, 0))
+
+        ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
+            fill="x", padx=12, pady=(16, 8))
+
+        # VoIP.ms show-line routing
+        ctk.CTkLabel(sf, text="VoIP.ms Show Line Routing",
+                     font=ctk.CTkFont("Segoe UI", 11, "bold"),
+                     text_color=C["amber"]).pack(
+                         padx=12, pady=(4, 2), anchor="w")
+        ctk.CTkLabel(sf,
+            text="Automatically switches your show line's DID routing\n"
+                 "between a Calling Queue (live) and an IVR (offline)\n"
+                 "when you press GO LIVE / END LIVE.",
+            font=ctk.CTkFont("Segoe UI", 11),
+            text_color=C["text_dim"],
+            justify="left").pack(padx=12, anchor="w")
+        self._voipms_en = ctk.BooleanVar(
+            value=self.cfg.config.get("voipms_enabled", False))
+        ctk.CTkCheckBox(sf, text="Enable show-line routing automation",
+                        variable=self._voipms_en,
+                        fg_color=C["blue_mid"]
+                        ).pack(padx=12, anchor="w")
+        self._lbl(sf, "API Username (account email):")
+        self._voipms_user = ctk.StringVar(
+            value=self.cfg.config.get("voipms_api_username", ""))
+        ctk.CTkEntry(sf, textvariable=self._voipms_user,
+                     width=300).pack(padx=12, anchor="w")
+        self._lbl(sf, "API Password:")
+        self._voipms_pass = ctk.StringVar(
+            value=self.cfg.config.get("voipms_api_password", ""))
+        ctk.CTkEntry(sf, textvariable=self._voipms_pass,
+                     width=300, show="*").pack(padx=12, anchor="w")
+        self._lbl(sf, "Show Line DID (e.g. 5551234567):")
+        self._voipms_did = ctk.StringVar(
+            value=self.cfg.config.get("voipms_did", ""))
+        ctk.CTkEntry(sf, textvariable=self._voipms_did,
+                     width=200).pack(padx=12, anchor="w")
+        self._lbl(sf, "Routing when LIVE (e.g. queue:7):")
+        self._voipms_live_route = ctk.StringVar(
+            value=self.cfg.config.get("voipms_live_routing", ""))
+        ctk.CTkEntry(sf, textvariable=self._voipms_live_route,
+                     width=200).pack(padx=12, anchor="w")
+        self._lbl(sf, "Routing when OFFLINE (e.g. ivr:3):")
+        self._voipms_offline_route = ctk.StringVar(
+            value=self.cfg.config.get("voipms_offline_routing", ""))
+        ctk.CTkEntry(sf, textvariable=self._voipms_offline_route,
+                     width=200).pack(padx=12, anchor="w")
 
         ctk.CTkFrame(sf, height=1, fg_color=C["border"]).pack(
             fill="x", padx=12, pady=(16, 8))
@@ -3797,7 +3975,7 @@ class SettingsWindow(ctk.CTkToplevel):
             return
         # ── In-app viewer ──────────────────────────────────────
         win = ctk.CTkToplevel(self)
-        win.title("IceCat Show Companion — Help Guide")
+        win.title("Broadcast Backpack — Help Guide")
         win.geometry("1020x720")
         win.configure(fg_color="#ffffff")
         win.grab_set()
@@ -3805,7 +3983,7 @@ class SettingsWindow(ctk.CTkToplevel):
         # Toolbar
         tb = ctk.CTkFrame(win, fg_color="#f3f4f6", corner_radius=0)
         tb.pack(fill="x")
-        ctk.CTkLabel(tb, text="📖  IceCat Show Companion — Help Guide",
+        ctk.CTkLabel(tb, text="📖  Broadcast Backpack — Help Guide",
                      font=ctk.CTkFont("Segoe UI", 12, "bold"),
                      text_color="#1f2937"
                      ).pack(side="left", padx=12, pady=8)
@@ -3877,6 +4055,8 @@ class SettingsWindow(ctk.CTkToplevel):
     # ── Save ──────────────────────────────────────────────────────
 
     def _save(self):
+        # If something goes wrong while saving (e.g. a tab that failed
+        # to build), warn instead of crashing, and still close Settings.
         try:
             self._save_impl()
         except Exception as e:
@@ -4239,16 +4419,21 @@ class SettingsWindow(ctk.CTkToplevel):
         except ValueError:
             c["nowplaying_flash_secs"] = 30
 
-        # Integrations (guarded — tab may have failed to build on some installs)
-        if hasattr(self, "_discord_en"):
-            c["discord_enabled"] = self._discord_en.get()
-        if hasattr(self, "_discord_url"):
-            c["discord_webhook"] = self._discord_url.get().strip()
-        if hasattr(self, "_discord_msg"):
-            c["discord_message"] = self._discord_msg.get().strip()
-        if hasattr(self, "_browser"):
-            lbl = self._browser.get()
-            c["browser_preference"] = self._browser_paths.get(lbl, "")
+        # Integrations
+        c["discord_enabled"] = self._discord_en.get()
+        c["discord_webhook"] = self._discord_url.get().strip()
+        c["discord_message"] = self._discord_msg.get().strip()
+        c["prankcast_api_token"]            = self._pc_token.get().strip()
+        c["prankcast_chat_log_enabled"]     = self._pc_chatlog_en.get()
+        c["prankcast_status_badge_enabled"] = self._pc_badge_en.get()
+        c["voipms_enabled"]         = self._voipms_en.get()
+        c["voipms_api_username"]    = self._voipms_user.get().strip()
+        c["voipms_api_password"]    = self._voipms_pass.get().strip()
+        c["voipms_did"]             = self._voipms_did.get().strip()
+        c["voipms_live_routing"]    = self._voipms_live_route.get().strip()
+        c["voipms_offline_routing"] = self._voipms_offline_route.get().strip()
+        lbl = self._browser.get()
+        c["browser_preference"] = self._browser_paths.get(lbl, "")
 
         self.cfg.save()
 
@@ -4262,6 +4447,10 @@ class SettingsWindow(ctk.CTkToplevel):
             self.app.recorder.set_recordings_folder(self._rec_folder)
 
         self.app.register_hotkeys()
+        try:
+            self.app.apply_prankcast_settings()
+        except Exception as e:
+            log.warning("ui_dialogs.py:_save prankcast: %s", e)
         self.app.apply_bg_color()
         try:
             self.app.soundboard.full_refresh()
@@ -4273,6 +4462,7 @@ class SettingsWindow(ctk.CTkToplevel):
         if theme_changed:
             self.cfg.apply_theme(new_theme)
             self.app.refresh_theme()
+        # (window is closed by _save's finally block)
 
 
 

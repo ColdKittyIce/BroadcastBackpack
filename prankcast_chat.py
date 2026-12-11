@@ -44,6 +44,75 @@ PINNED_STORAGE_DIR = DATA_DIR / "chat_webview_data" / "pinned"
 DOCKED_STORAGE_DIR = DATA_DIR / "chat_webview_data" / "docked"
 
 
+# ── Keep the chat page silent ───────────────────────────────────
+# Prankcast's Dec 2026 redesign redirects /<user>/chat to the full
+# /<user>/live page, which puts a player above the chat and starts it
+# playing on its own (offline lo-fi, or your own stream once live).
+# The web view plays through the Windows default device, which in a
+# Voicemeeter setup can be routed to the stream bus — so the show
+# could hear itself, a few seconds late. So this script, injected
+# into every page the chat window loads:
+#   • <audio> (audio-only shows / radio): muted AND paused.
+#   • <video> (video shows): muted but left PLAYING, and started if
+#     it isn't, so you can watch your stream in the panel with no
+#     sound — the picture runs, the audio can never leak.
+# It also catches players the site adds later (it swaps pages without
+# a full reload), re-mutes anything that gets unmuted, and installs
+# only once per page. The chat itself is untouched.
+_SILENCE_JS = r"""
+(function () {
+  if (window.__bbSilenced) return;
+  window.__bbSilenced = true;
+  function hush(m) {
+    try {
+      m.muted = true; m.volume = 0;
+      if (m.tagName === 'VIDEO') {
+        // Muted video is allowed to autoplay — keep the picture going.
+        if (m.paused && (m.currentSrc || m.srcObject)) {
+          var p = m.play(); if (p && p.catch) p.catch(function () {});
+        }
+      } else {
+        m.autoplay = false;
+        if (!m.paused) m.pause();
+      }
+    } catch (e) {}
+  }
+  function sweep() {
+    document.querySelectorAll('audio,video').forEach(hush);
+  }
+  // 'play' and 'volumechange' don't bubble, but can be caught on the
+  // way down. volumechange catches someone (or the site) unmuting.
+  ['play', 'volumechange', 'loadeddata'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      var t = e.target;
+      if (t && (t.tagName === 'AUDIO' || t.tagName === 'VIDEO')) {
+        if (ev === 'volumechange' && t.muted && t.volume === 0) return;
+        hush(t);
+      }
+    }, true);
+  });
+  new MutationObserver(sweep).observe(document.documentElement,
+                                      {childList: true, subtree: true});
+  setInterval(sweep, 2000);
+  sweep();
+})();
+"""
+
+
+def _attach_silencer(window):
+    """Run _SILENCE_JS every time the window finishes loading a page.
+    Called inside the child process, before webview.start()."""
+    def _on_loaded():
+        try:
+            window.evaluate_js(_SILENCE_JS)
+        except Exception as e:
+            log.warning("prankcast_chat.py:_attach_silencer: %s", e)
+    try:
+        window.events.loaded += _on_loaded
+    except Exception as e:
+        log.warning("prankcast_chat.py:_attach_silencer (hook): %s", e)
+
+
 def dependencies_ok() -> bool:
     try:
         import webview  # noqa: F401
@@ -58,12 +127,13 @@ def _run_chat_window(url: str, title: str, width: int, height: int):
     try:
         import webview
         PINNED_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        webview.create_window(
+        win = webview.create_window(
             title, url,
             width=width, height=height,
             on_top=True,
             easy_drag=True,
         )
+        _attach_silencer(win)
         webview.start(private_mode=False,
                       storage_path=str(PINNED_STORAGE_DIR))
     except Exception as e:
@@ -78,7 +148,7 @@ def _run_docked_chat_window(url: str, width: int, height: int):
     try:
         import webview
         DOCKED_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-        webview.create_window(
+        win = webview.create_window(
             DOCK_WINDOW_TITLE, url,
             width=width, height=height,
             x=-3000, y=-3000,   # off-screen until docked, to avoid a
@@ -87,6 +157,7 @@ def _run_docked_chat_window(url: str, width: int, height: int):
             on_top=False,
             easy_drag=False,
         )
+        _attach_silencer(win)
         webview.start(private_mode=False,
                       storage_path=str(DOCKED_STORAGE_DIR))
     except Exception as e:

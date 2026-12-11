@@ -6,7 +6,7 @@
 
 Built to replace a messy desk of open windows with one focused interface — dual-deck music player, soundboard, tape recorder, session log, mic control, Icecast streaming, live chat, call logging, and post-show marker export. All wired together and talking to each other.
 
-Built for **[The Chill With IceCat](https://prankcast.com/icecat)** — 280+ episodes of live prank calls on Prankcast. This tool runs the show.
+Built for **[The Chill With IceCat](https://prankcast.com/icecat)** — 300+ episodes of live prank calls on Prankcast. This tool runs the show.
 
 > 📺 **[Watch the feature overview on YouTube](https://youtube.com/live/D2DV7TiNq1g)**
 
@@ -22,13 +22,17 @@ Prefer to run from source, or want to adapt the code? See [Run from Source](#run
 
 ---
 
-## Screenshot
+## What's new in v6.3
 
-![Broadcast Backpack](docs/IceCat_Screenshot.png "Main window")
+- **Live chat in the session log** — paste your Prankcast API token (Settings → Integrations) and every chat message during your show lands in the session log next to your calls and sound cues, saved with the session text
+- **Prankcast live badge** — a header badge shows whether Prankcast itself has you on air, with your live listener count, and warns you if your stream isn't reaching Prankcast
+- **Docked chat fixes** — the Chat tab shows up on the first click, and its player stays muted so your own stream can't leak back into the broadcast (video still plays, silently)
+- **Window remembers its place** — reopens at the same size and position (or maximized), always fitted to the screen
+- **Simpler MicroSIP setup** — the app folder can have spaces in its path now; the call hook is kept in your data folder automatically
+- **Steadier meters** — the mic and broadcast level meters ignore corrupt audio blocks instead of spiking
+- **Sturdier Settings** — if a Settings tab ever fails to load, it shows the error instead of going blank
 
----
-
-## What's in v4.1
+## Highlights from earlier versions
 
 - **Board Gain** — global soundboard boost (0-12 dB) so clips cut through queue music without ducking
 - **Independent volume faders** — BOARD slider (horizontal, by search) and QUEUE fader (vertical, with VU meter) with smooth fade buttons
@@ -111,7 +115,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Or double-click `Launch_IceCat_Companion.bat`.
+Or double-click `Launch_Broadcast_Backpack.bat`.
 
 **For streaming and FX (optional but recommended):**
 ```
@@ -123,7 +127,7 @@ pip install sounddevice lameenc pedalboard
 pip install pyinstaller
 pyinstaller Broadcast_Backpack.spec --noconfirm
 ```
-Output lands in `dist/Broadcast_Backpack/`. Pushing a version tag (e.g. `v6.0.1`) also triggers `.github/workflows/release.yml`, which builds this automatically on a Windows GitHub Actions runner and publishes it as a Release — see that workflow file if you're setting up your own fork.
+Output lands in `dist/Broadcast_Backpack/`. Pushing a version tag (e.g. `v6.3.0`) also triggers `.github/workflows/release.yml`, which builds this automatically on a Windows GitHub Actions runner and publishes it as a Release — see that workflow file if you're setting up your own fork.
 
 ---
 
@@ -131,10 +135,12 @@ Output lands in `dist/Broadcast_Backpack/`. Pushing a version tag (e.g. `v6.0.1`
 
 1. Launch the app
 2. **Settings → Audio** — select your output device and mic input
-3. **Settings → Streaming** — enter your Icecast/Prankcast credentials
-4. Right-click soundboard buttons to assign audio files
-5. Work through the Pre-Show Checklist before going live
-6. Hit **GO LIVE** — the app connects to stream, then starts your timer
+3. **Settings → Streaming** — enter your Prankcast Icecast details (Prankcast → Settings → Broadcast → your show → Icecast: address, port, `source`/`source`, and your Mount — the mount is your stream key)
+4. **Settings → Show** — set your show name and Prankcast username
+5. **Settings → Integrations** *(optional)* — paste your Prankcast API token for live chat logging and a faster live badge
+6. Right-click soundboard buttons to assign audio files
+7. Work through the Pre-Show Checklist before going live
+8. Hit **GO LIVE** — the app connects to stream, then starts your timer
 
 Full documentation: **Help menu → Open Help Guide** (also opens as `help.html` in any browser)
 
@@ -205,7 +211,7 @@ If you're upgrading from an older version, your existing data folder (`IceCatCom
 
 **Stream shows two recordings on Prankcast** — update to v4.1. Fixed in this version.
 
-**MicroSIP not logging calls** — check `call_hook_debug.log` in the app folder. Make sure neither the Python path nor the hook script path contains spaces.
+**MicroSIP not logging calls** — re-run the MicroSIP Setup Wizard (Settings → Integrations) with MicroSIP closed, then check `call_hook_debug.log` in `%USERPROFILE%\BroadcastBackpack\`.
 
 **Full error details** — `%USERPROFILE%\BroadcastBackpack\logs\icecat.log`
 
@@ -213,7 +219,7 @@ If you're upgrading from an older version, your existing data folder (`IceCatCom
 
 ## About
 
-The Chill With IceCat airs every Thursday 7–9pm EST on [Prankcast](https://prankcast.com/icecat). 280+ episodes of live prank calls. This tool was built to run the show and got good enough to share.
+The Chill With IceCat airs every Thursday 7–9pm EST on [Prankcast](https://prankcast.com/icecat). 300+ episodes of live prank calls. This tool was built to run the show and got good enough to share.
 
 ---
 

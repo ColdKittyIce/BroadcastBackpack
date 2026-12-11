@@ -64,6 +64,11 @@ class BackupRecorder:
         self._stop_evt = threading.Event()
         self._current_file = None
         self._is_running = False
+        # Guards the check-and-set in start()/stop() so a rapid
+        # double-trigger (e.g. End Live fired by both a hotkey and a MIDI
+        # button, or double-tapped) can't spawn two threads or interleave
+        # a start and stop against the _is_running flag.
+        self._state_lock = threading.Lock()
 
     def is_running(self) -> bool:
         return self._is_running
@@ -72,27 +77,33 @@ class BackupRecorder:
         return self._current_file
 
     def start(self):
-        if self._is_running:
-            return
-        if not dependencies_ok():
-            log.warning(
-                "backup_recorder.py: sounddevice/lameenc/numpy not all "
-                "available — can't start backup recording")
-            return
-        self._stop_evt.clear()
-        self._is_running = True
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-        log.warning("BackupRecorder: started")
+        with self._state_lock:
+            if self._is_running:
+                return
+            if not dependencies_ok():
+                log.warning(
+                    "backup_recorder.py: sounddevice/lameenc/numpy not all "
+                    "available — can't start backup recording")
+                return
+            self._stop_evt.clear()
+            self._is_running = True
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        log.info("BackupRecorder: started")
 
     def stop(self):
-        if not self._is_running:
-            return
-        self._stop_evt.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-        self._is_running = False
-        log.warning("BackupRecorder: stopped")
+        # Flip state and grab the thread handle under the lock, then join
+        # OUTSIDE it — holding the lock across a multi-second join would
+        # block is_running()/start() callers for that whole time.
+        with self._state_lock:
+            if not self._is_running:
+                return
+            self._is_running = False
+            self._stop_evt.set()
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout=5)
+        log.info("BackupRecorder: stopped")
 
     def _run(self):
         chunk_minutes = max(5, int(
@@ -145,7 +156,7 @@ class BackupRecorder:
             fh[0] = open(path, "wb")
             self._current_file = path
             chunk_start[0] = time.monotonic()
-            log.warning("BackupRecorder: new chunk %s", fname)
+            log.info("BackupRecorder: new chunk %s", fname)
 
         try:
             _new_chunk()

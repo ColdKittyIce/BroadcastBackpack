@@ -201,100 +201,114 @@ class StreamEngine:
             return False
 
         # ── Connect + handshake ───────────────────────────────────
+        # The Prankcast/Dialtribe server was changed (Nov 2026) and now
+        # rejects the old bare "SOURCE ... HTTP/1.0" request (400) and
+        # stalls on chunked PUT. Root cause: the new server requires a Host header.
+        # Tested 2026-11-26: SOURCE+Host -> 200 OK (tried first),
+        # PUT+Expect:100-continue -> 100, chunked PUT -> no reply.
+        # Success = the STATUS CODE on the first line is 200 or 100 —
+        # never just "200"/"OK" appearing anywhere in the reply.
+        creds    = base64.b64encode(f"{user}:{password}".encode()).decode()
+        host_hdr = host if port == 80 else f"{host}:{port}"
+        ua       = "BroadcastBackpack (libshout-compatible)"
+        ice_hdrs = (
+            f"Content-Type: audio/mpeg\r\n"
+            f"ice-public: 0\r\n"
+            f"ice-name: {show_name}\r\n"
+            f"ice-genre: Talk/Entertainment\r\n"
+            f"ice-audio-info: bitrate={bitrate};"
+            f"samplerate={samplerate};channels=2\r\n"
+        )
+        # (label, request, use_chunked)
+        attempts = [
+            ("SOURCE", f"SOURCE {mount} HTTP/1.0\r\n"
+                       f"Host: {host_hdr}\r\n"
+                       f"User-Agent: {ua}\r\n"
+                       f"Authorization: Basic {creds}\r\n"
+                       f"{ice_hdrs}\r\n", False),
+            ("PUT", f"PUT {mount} HTTP/1.1\r\n"
+                    f"Host: {host_hdr}\r\n"
+                    f"User-Agent: {ua}\r\n"
+                    f"Authorization: Basic {creds}\r\n"
+                    f"{ice_hdrs}"
+                    f"Expect: 100-continue\r\n\r\n", False),
+            ("SOURCE/1.1", f"SOURCE {mount} HTTP/1.1\r\n"
+                           f"Host: {host_hdr}\r\n"
+                           f"User-Agent: {ua}\r\n"
+                           f"Authorization: Basic {creds}\r\n"
+                           f"{ice_hdrs}\r\n", False),
+            ("PUT-chunked", f"PUT {mount} HTTP/1.1\r\n"
+                            f"Host: {host_hdr}\r\n"
+                            f"User-Agent: {ua}\r\n"
+                            f"Authorization: Basic {creds}\r\n"
+                            f"{ice_hdrs}"
+                            f"Transfer-Encoding: chunked\r\n\r\n", True),
+        ]
+
         sock = None
         connected = False
         method_used = "PUT"
+        use_chunked = False
         last_response = ""
 
-        for method in ("SOURCE", "PUT"):
+        for label, req, chunked in attempts:
+            if self._stop_evt.is_set():
+                return False
             try:
                 sock = socket.create_connection((host, port), timeout=15)
-                sock.settimeout(15)
             except Exception as e:
                 self._set_state(StreamState.ERROR,
                                 f"Cannot connect to {host}:{port} — {e}")
                 return False
 
             try:
-                creds = base64.b64encode(
-                    f"{user}:{password}".encode()).decode()
-                if method == "PUT":
-                    req = (
-                        f"PUT {mount} HTTP/1.1\r\n"
-                        f"Host: {host}:{port}\r\n"
-                        f"Authorization: Basic {creds}\r\n"
-                        f"Content-Type: audio/mpeg\r\n"
-                        f"Ice-Public: 0\r\n"
-                        f"Ice-Name: {show_name}\r\n"
-                        f"Ice-Genre: Talk/Entertainment\r\n"
-                        f"Ice-Audio-Info: bitrate={bitrate};"
-                        f"samplerate={samplerate};channels=2\r\n"
-                        f"Transfer-Encoding: chunked\r\n\r\n"
-                    )
-                else:
-                    req = (
-                        f"SOURCE {mount} HTTP/1.0\r\n"
-                        f"Authorization: Basic {creds}\r\n"
-                        f"Content-Type: audio/mpeg\r\n"
-                        f"ice-public: 0\r\n"
-                        f"ice-name: {show_name}\r\n"
-                        f"ice-genre: Talk/Entertainment\r\n"
-                        f"ice-bitrate: {bitrate}\r\n\r\n"
-                    )
+                sock.settimeout(5)   # short per-style wait; 4 styles < 20s failsafe
                 sock.sendall(req.encode())
 
                 response = b""
-                while b"\r\n\r\n" not in response:
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        break
-                    response += chunk
-                    if len(response) > 8192:
-                        break
+                try:
+                    while b"\r\n" not in response:
+                        chunk = sock.recv(4096)
+                        if not chunk:
+                            break
+                        response += chunk
+                        if len(response) > 8192:
+                            break
+                except socket.timeout:
+                    pass
 
                 last_response = response.decode(errors="replace")
-                log.info(f"[{method}] response: {last_response[:120]}")
+                first_line = last_response.split("\r\n")[0].strip()
+                log.info(f"[{label}] response: "
+                         f"{first_line or '(no reply within 5s)'}")
 
-                if "200" in last_response or "OK" in last_response:
-                    connected    = True
-                    method_used  = method
+                parts = first_line.split()
+                status = parts[1] if len(parts) >= 2 else ""
+                if status in ("200", "100"):
+                    sock.settimeout(15)
+                    connected   = True
+                    method_used = label
+                    use_chunked = chunked
                     break
-                else:
-                    try:
-                        sock.close()
-                    except Exception as e:
-                        log.warning("streaming.py:_stream_session: %s", e)
-                        pass
-                    sock = None
-
             except Exception as e:
-                try:
-                    sock.close()
-                except Exception as e:
-                    log.warning("streaming.py:_stream_session: %s", e)
-                    pass
-                sock = None
-                if method == "PUT":
-                    self._set_state(StreamState.ERROR,
-                                    f"Handshake failed: {e}")
-                    return False
+                log.info(f"[{label}] handshake error: {e}")
+
+            try:
+                sock.close()
+            except Exception as e:
+                log.warning("streaming.py:_stream_session: %s", e)
+            sock = None
 
         if not connected:
-            first_line = (last_response.split("\r\n")[0]
-                          if last_response else "No response")
+            first_line = (last_response.split("\r\n")[0].strip()
+                          if last_response else "") or "No response"
             self._set_state(StreamState.ERROR,
                             f"Server rejected: {first_line}")
-            if sock:
-                try:
-                    sock.close()
-                except Exception as e:
-                    log.warning("streaming.py:_stream_session: %s", e)
-                    pass
             return False
 
         self._sock         = sock
         self._connect_time = time.monotonic()
-        self._use_chunked  = (method_used == "PUT")
+        self._use_chunked  = use_chunked
         self._set_state(StreamState.LIVE,
                         f"● LIVE → {host}:{port}{mount} "
                         f"@ {bitrate}kbps [{method_used}]")

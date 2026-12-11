@@ -80,7 +80,7 @@
 <nav>
   <div class="nav-logo">
     <div class="title">Broadcast Backpack</div>
-    <div class="sub">Help Guide — v6.0.1</div>
+    <div class="sub">Help Guide — v6.3.0</div>
   </div>
   <div class="section-label">Getting Started</div>
   <a href="#quickstart">Quick Start</a>
@@ -123,7 +123,7 @@
 <div class="hero">
   <div class="tagline">Broadcast Backpack</div>
   <h1>Help Guide</h1>
-  <p>Complete reference for The Chill With IceCat broadcast production tool. Built for Prankcast prank call and talk radio workflows.</p>
+  <p>Complete reference for Broadcast Backpack — a live show production tool built for Prankcast prank call and talk radio workflows.</p>
 </div>
 
 <!-- ══════════════════════════════════════════ -->
@@ -136,7 +136,7 @@
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Launch the app</h3>
-    <p>If you downloaded the packaged release, double-click <code>Broadcast_Backpack.exe</code>. Running from source? Double-click <code>Launch_IceCat_Companion.bat</code> or run <code>python main.py</code>.</p>
+    <p>If you downloaded the packaged release, double-click <code>Broadcast_Backpack.exe</code>. Running from source? Double-click <code>Launch_Broadcast_Backpack.bat</code> or run <code>python main.py</code>.</p>
   </div></div>
   <div class="step"><div class="step-num"></div><div class="step-body">
     <h3>Set your audio devices</h3>
@@ -182,6 +182,10 @@
 <h2 id="whats-new">✨ What's New <span class="new-tag">NEW</span></h2>
 
 <div class="grid">
+  <div class="card"><div class="icon">💬</div><h4>Live Chat in the Session Log</h4><p>With your Prankcast API token, live chat is logged next to your calls and sound cues while you're on air. See <a href="#settings-integrations">Settings — Integrations</a>.</p></div>
+  <div class="card"><div class="icon">🟢</div><h4>Prankcast Live Badge</h4><p>A header badge shows whether Prankcast actually has you on air, with your live listener count — and warns you if your stream isn't reaching it.</p></div>
+  <div class="card"><div class="icon">🪟</div><h4>Window Remembers Its Place</h4><p>The app reopens exactly where and how you left it — size, position, maximized — and always fits on screen.</p></div>
+  <div class="card"><div class="icon">🔇</div><h4>Docked Chat Stays Silent</h4><p>The chat tab's player is kept muted so your own stream can never leak back into the broadcast. Video shows still play the picture, silently.</p></div>
   <div class="card"><div class="icon">🎚️</div><h4>Dual Deck Mixer</h4><p>Replaced the old single music queue with a full twin-deck player — independent transport per deck, crossfader with Auto-Crossfade, and Auto DJ. See <a href="#mixer">Dual Deck Mixer</a>.</p></div>
   <div class="card"><div class="icon">💾</div><h4>Queue Persists Across Restarts</h4><p>The shared playlist autosaves periodically and restores automatically if the app closes unexpectedly or gets restarted mid-show.</p></div>
   <div class="card"><div class="icon">💬</div><h4>Prankcast Chat, Built In</h4><p>Live chat now shows inside the app — either docked as its own tab, or as a small pinned window you can drag to a second monitor. See <a href="#streammode">Streaming Mode &amp; Chat</a>.</p></div>
@@ -286,7 +290,7 @@
 
 <div class="callout tip">
   <strong>Prankcast credentials</strong>
-  Your Prankcast stream URL is the mount point. Password is your stream key. These are available in your Prankcast dashboard.
+  On Prankcast, open Settings → Broadcast → your show, and use the <strong>Icecast</strong> section: Address <code>broadcast.dialtribe.com</code>, Port <code>80</code>, Username and Password <code>source</code>, and the <strong>Mount</strong> (click Show to copy it). The mount is your private stream key — if you ever press "Make a new key" on Prankcast, paste the new mount here too.
 </div>
 
 <h3>Stream status</h3>
@@ -654,6 +658,14 @@
 <h3>Discord Webhook</h3>
 <p>Enable to fire a go-live notification to a Discord channel when you press GO LIVE. Enter the webhook URL and customise the message text. Use <code>{url}</code> in the message to insert your Prankcast link.</p>
 
+<h3>Prankcast API <span class="new-tag">NEW</span></h3>
+<p>Paste your token from Prankcast → Settings → Developers → <strong>API token</strong> (click Copy there), then click <strong>Test connection</strong> — you want <em>Status ✓</em> and <em>Chat ✓</em>. Also set your Prankcast username in Settings → Show. Two switches:</p>
+<ul>
+  <li><strong>Log live chat into the session log</strong> — from GO LIVE to END LIVE, every chat message lands in the session log as <code>💬 name: message</code> (bots marked 🤖), within a few seconds. Chat lines are saved with the session text but kept out of the Audition/Audacity marker export so a busy chat doesn't bury your call markers. END LIVE adds a count of messages logged. Needs the token.</li>
+  <li><strong>Prankcast live badge</strong> — a header badge showing what Prankcast itself reports: green with your live listener count when you're on air. If you're live in the app but Prankcast still shows you off air after a minute, it turns red and warns you to check the stream. Works without a token; with the token it updates faster.</li>
+</ul>
+<p>Your token lets anyone read and post in your chat, so keep it private. It's stored in <code>config.json</code> alongside your other settings.</p>
+
 <h3>MicroSIP Call Logging</h3>
 <p>Click <strong>Launch MicroSIP Setup Wizard</strong> to auto-configure MicroSIP. See <a href="#microsip">MicroSIP Wizard</a> below.</p>
 
@@ -691,8 +703,8 @@
 </div>
 
 <div class="callout note">
-  <strong>Path requirement</strong>
-  The path to <code>call_hook.py</code> must not contain spaces. If your project folder has spaces in the path, move it to a path without spaces (e.g. <code>C:\icecat\call_hook.py</code>) before running the wizard.
+  <strong>Folders with spaces are fine</strong>
+  MicroSIP can't run a hook from a path containing spaces, so the app keeps its own copy of <code>call_hook.py</code> in <code>%USERPROFILE%\BroadcastBackpack</code> (refreshed every launch) and the wizard points MicroSIP there automatically. Your app folder can live anywhere.
 </div>
 
 <hr class="divider">
@@ -829,7 +841,7 @@
 
 <hr class="divider">
 <p style="font-size:13px;color:var(--text-light);text-align:center;padding:20px 0">
-  Broadcast Backpack v6.0.1 &nbsp;·&nbsp; Built for The Chill With IceCat on Prankcast &nbsp;·&nbsp;
+  Broadcast Backpack v6.3.0 &nbsp;·&nbsp; Built for The Chill With IceCat on Prankcast &nbsp;·&nbsp;
   <a href="https://prankcast.com/icecat" target="_blank">prankcast.com/icecat</a>
 </p>
 
